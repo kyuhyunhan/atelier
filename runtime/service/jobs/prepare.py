@@ -33,8 +33,8 @@ migration (scripts/migrate_source_content_hash) guarantees and records with a
 vault marker (`source_hash.migrated`). Until the marker exists, a mismatch may
 be an older writer's convention, so it is only a baseline: the hash is
 rewritten and nothing is stamped. A missing content_hash, or the hash of a
-blank body (a fresh scaffold such as new_doc's), is always a baseline: the
-first fill is authoring. A non-blank placeholder (e.g. youtube's
+blank body with no edited_at history (a fresh scaffold such as new_doc's), is
+always a baseline: the first fill is authoring. A non-blank placeholder (e.g. youtube's
 "(no captions available)") is real content, so replacing it is an edit.
 An existing `edited_at` that is not a block list is never rewritten: the file
 is skipped instead.
@@ -272,9 +272,13 @@ def _plan(path: Path, text: str, migrated: bool,
         new_hash = body_hash(body)
         stored = fm.get("content_hash")
         if stored != new_hash:
-            # a blank scaffold being filled is authoring, not an edit
+            # a fresh blank scaffold (blank-body hash, no edit history)
+            # being filled is authoring; refilling a body that an earlier
+            # edit cleared is still an edit
+            fresh_scaffold = (stored == _source_hash.EMPTY_BODY_HASH
+                              and not fm.get("edited_at"))
             edited = (migrated and isinstance(stored, str) and bool(stored)
-                      and stored != _source_hash.EMPTY_BODY_HASH)
+                      and not fresh_scaffold)
             put("content_hash", new_hash)
             if edited:
                 stamp = _clock.stamp()

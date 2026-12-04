@@ -33,7 +33,11 @@ fields:
     nullable: true
     description: >
       Content address of the node body (R2 / dedup key). Stable input to the
-      claim entry_id. null on legacy pages.
+      claim entry_id. null on legacy pages. For `kind: source` it is
+      "sha256:" + hex sha256 of the body with CRLF normalized to LF and
+      surrounding whitespace stripped (runtime/util/source_hash, rule
+      version HASH_VERSION); prepare_commit compares it to detect body edits.
+      Claims and entities hash their frontmatter (claims_io._content_hash).
 
   links:
     type: array

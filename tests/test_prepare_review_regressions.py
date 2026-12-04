@@ -677,3 +677,30 @@ def test_filling_a_blank_scaffold_is_authoring_not_an_edit(atelier_env):
                  encoding="utf-8")
     _prep.prepare_commit(paths=[str(p)])
     assert len(_fm(p)["edited_at"]) == 1
+
+
+# ── round 10 ──────────────────────────────────────────────────────────────
+
+
+def test_refilling_a_body_an_edit_cleared_is_an_edit(atelier_env):
+    vault = atelier_env["wiki"]
+    mark_migrated(vault)
+    p = _put(vault, "raw/r.md",
+             f"---\ncontent_hash: {body_hash('old text')}\nkind: source\n"
+             "word_count: 2\n---\nold text\n")
+    p.write_text(p.read_text(encoding="utf-8").replace("old text\n", ""),
+                 encoding="utf-8")
+    _prep.prepare_commit(paths=[str(p)])            # clearing: an edit
+    assert len(_fm(p)["edited_at"]) == 1
+    p.write_text(p.read_text(encoding="utf-8") + "brand new rewrite\n",
+                 encoding="utf-8")
+    _prep.prepare_commit(paths=[str(p)])            # refill: also an edit
+    assert len(_fm(p)["edited_at"]) == 2
+
+
+def test_migration_on_an_empty_vault_writes_the_marker(tmp_path):
+    from runtime.util import source_hash as _sh
+    v = tmp_path / "fresh"
+    v.mkdir()
+    report = _mig.migrate(v, apply=True)
+    assert report.errors == [] and _sh.migrated(v)

@@ -34,7 +34,13 @@ vault marker (`source_hash.migrated`). Until the marker exists, a mismatch may
 be an older writer's convention, so it is only a baseline: the hash is
 rewritten and nothing is stamped. A missing content_hash, or the hash of a
 blank body with no edited_at history (a fresh scaffold such as new_doc's), is
-always a baseline: the first fill is authoring. A non-blank placeholder (e.g. youtube's
+always a baseline: the first fill is authoring. After the marker, a mismatch
+is an edit only if git history proves the stored hash was once this file's
+body hash (some committed version of it hashes to it); a new file, a copy of
+another note, or a hash written by another tool never matches and is a
+baseline. Autosync committing an edit before prepare runs does not hide it:
+the version before the edit is still in history. Without git the plain
+mismatch rule applies. A non-blank placeholder (e.g. youtube's
 "(no captions available)") is real content, so replacing it is an edit.
 An existing `edited_at` that is not a block list is never rewritten: the file
 is skipped instead.
@@ -224,8 +230,8 @@ def _append_stamp(blocks: Blocks, current: Any, stamp: dict[str, str]) -> None:
     _set_block(blocks, "edited_at", _dump_key("edited_at", [stamp]))
 
 
-def _plan(path: Path, text: str, migrated: bool,
-          managed: bool = True) -> tuple[list[str], str]:
+def _plan(path: Path, text: str, migrated: bool, managed: bool = True,
+          history: Any = lambda stored: None) -> tuple[list[str], str]:
     """(changed keys, new text). Raises _Skip when the file must be left
     alone."""
     m = _FM_RE.match(text)
@@ -278,7 +284,8 @@ def _plan(path: Path, text: str, migrated: bool,
             fresh_scaffold = (stored == _source_hash.EMPTY_BODY_HASH
                               and not fm.get("edited_at"))
             edited = (migrated and isinstance(stored, str) and bool(stored)
-                      and not fresh_scaffold)
+                      and not fresh_scaffold
+                      and history(stored) is not False)
             put("content_hash", new_hash)
             if edited:
                 stamp = _clock.stamp()
@@ -300,6 +307,39 @@ def _plan(path: Path, text: str, migrated: bool,
     if crlf:
         new_fm = new_fm.replace("\n", "\r\n")
     return changed, open_fence + new_fm + close_fence + body
+
+
+_HISTORY_DEPTH = 50
+
+
+def _hash_in_history(vault: Path, rel: Path, stored: str) -> bool | None:
+    """Was `stored` ever the body hash of a committed version of this file?
+
+    True: a real body edit happened since that version. False: no version
+    ever had that body (a new file, a copy of another note, a hash from
+    another writer) — a baseline. None: no git history to ask (not a repo,
+    git missing): the caller keeps the plain mismatch rule.
+    """
+    import subprocess
+    git = ["git", "-C", str(vault)]
+    try:
+        log = subprocess.run(
+            [*git, "log", f"-n{_HISTORY_DEPTH}", "--format=%H", "--",
+             rel.as_posix()],
+            capture_output=True, text=True, timeout=10, check=True).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    for sha in log.split():
+        try:
+            old = subprocess.run(
+                [*git, "show", f"{sha}:{rel.as_posix()}"],
+                capture_output=True, timeout=10, check=True).stdout
+            m = _FM_RE.match(old.decode("utf-8"))
+        except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
+            continue
+        if m and body_hash(m.group(4)) == stored:
+            return True
+    return False
 
 
 def _atomic_write(path: Path, text: str, expect: os.stat_result) -> None:
@@ -362,7 +402,9 @@ def prepare_commit(*, paths: list[str] | None = None, dry_run: bool = False,
                             "reason": f"unreadable: {exc.__class__.__name__}"})
             continue
         try:
-            keys, new_text = _plan(p, text, migrated, in_content_root(rel))
+            keys, new_text = _plan(
+                p, text, migrated, in_content_root(rel),
+                lambda stored, rel=rel: _hash_in_history(vault, rel, stored))
             if keys and not dry_run:
                 _atomic_write(p, new_text, before)
         except _Skip as why:

@@ -22,7 +22,8 @@ labelled local-time values `UTC`, and re-dumped frontmatter (dropping dict
 1. Upgrade the engine on every machine that writes to the vault, then restart
    the daemon.
 2. Optional: set `vault.timezone` in `~/.atelier/config.yaml`.
-3. Run the one-time source-hash migration, dry run first:
+3. From the atelier checkout root (the `scripts` package is not installed),
+   run the one-time source-hash migration, dry run first:
    `python -m scripts.migrate_source_content_hash.migrate --vault <vault>`,
    then again with `--apply`. A clean apply writes
    `<graph_root>/meta/source-content-hash.yaml`. To rehearse it, run

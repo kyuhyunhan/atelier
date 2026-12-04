@@ -11,12 +11,12 @@ import yaml
 from runtime.util import clock as _clock
 from runtime.util import config as _config
 
-WINTER = datetime(2026, 12, 4, 17, 18, 35, tzinfo=UTC)
+WINTER = datetime(2026, 1, 15, 12, 0, 0, tzinfo=UTC)
 SUMMER = datetime(2026, 7, 1, 8, 0, 0, tzinfo=UTC)
 
 
 @pytest.mark.parametrize("now,value", [
-    (WINTER, "2026-12-04T18:18:35+01:00"),
+    (WINTER, "2026-01-15T13:00:00+01:00"),
     (SUMMER, "2026-07-01T10:00:00+02:00"),
 ])
 def test_stamp_paris(monkeypatch, now, value):
@@ -30,7 +30,7 @@ def test_stamp_paris(monkeypatch, now, value):
 def test_stamp_without_config_is_true_utc(monkeypatch):
     monkeypatch.setattr(_clock, "_configured_tz", lambda: None)
     monkeypatch.setattr(_clock, "_utcnow", lambda: WINTER)
-    assert _clock.stamp() == {"value": "2026-12-04T17:18:35+00:00",
+    assert _clock.stamp() == {"value": "2026-01-15T12:00:00+00:00",
                               "precision": "second", "timezone": "UTC"}
 
 
@@ -91,7 +91,7 @@ def test_youtube_fallback_created_at_and_body_hash(atelier_env, monkeypatch):
     fm_text, body = split(Path(out["path"]).read_text(encoding="utf-8"))
     fm = yaml.safe_load(fm_text)
     entry = fm["created_at"][0]
-    assert entry == {"value": "2026-12-04T18:18:35+01:00",
+    assert entry == {"value": "2026-01-15T13:00:00+01:00",
                      "precision": "second", "timezone": "Europe/Paris"}
     assert fm["content_hash"] == body_hash(body)
 

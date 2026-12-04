@@ -23,7 +23,7 @@ from .prepare_support import Case, body_hash, check_preserved, corpus, key_block
 
 ALLOWED = {"word_count", "embedded_assets", "entry_id", "content_hash",
            "edited_at"}
-FIXED_NOW = datetime(2026, 12, 4, 17, 18, 35, tzinfo=UTC)   # 18:18:35 in Paris
+FIXED_NOW = datetime(2026, 1, 15, 12, 0, 0, tzinfo=UTC)   # 13:00 in Paris
 
 
 @pytest.fixture

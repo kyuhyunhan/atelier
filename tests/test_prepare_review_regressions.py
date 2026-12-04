@@ -704,3 +704,78 @@ def test_migration_on_an_empty_vault_writes_the_marker(tmp_path):
     v.mkdir()
     report = _mig.migrate(v, apply=True)
     assert report.errors == [] and _sh.migrated(v)
+
+
+# ── round 11: git history decides whether a mismatch is an edit ──────────
+
+
+def _git(vault: Path, *args: str) -> None:
+    import subprocess
+    subprocess.run(["git", "-C", str(vault), *args], check=True,
+                   capture_output=True)
+
+
+@pytest.fixture
+def git_vault(atelier_env):
+    vault = atelier_env["wiki"]
+    vault.mkdir(parents=True, exist_ok=True)
+    _git(vault, "init", "-q")
+    _git(vault, "config", "user.email", "t@example.invalid")
+    _git(vault, "config", "user.name", "t")
+    _put(vault, "README.md", "seed\n")
+    _git(vault, "add", "-A")
+    _git(vault, "commit", "-qm", "seed")
+    mark_migrated(vault)
+    return vault
+
+
+def _commit(vault: Path, msg: str = "c") -> None:
+    _git(vault, "add", "-A")
+    _git(vault, "commit", "-qm", msg)
+
+
+def test_new_file_with_a_foreign_hash_is_a_baseline(git_vault):
+    body = "> verse\n\nnew reflection written today\n"
+    p = _put(git_vault, "raw/personal/n.md",
+             f"---\ncontent_hash: {raw_body_hash(body)}\nkind: source\n"
+             f"word_count: 4\n---\n{body}")
+    _commit(git_vault)                      # autosync got there first
+    _prep.prepare_commit(paths=[str(p)])
+    fm = _fm(p)
+    assert "edited_at" not in fm and fm["content_hash"] == body_hash(body)
+
+
+def test_copy_of_a_note_is_a_baseline(git_vault):
+    a = _put(git_vault, "raw/personal/a.md",
+             f"---\ncontent_hash: {body_hash('first note')}\nkind: source\n"
+             "word_count: 2\n---\nfirst note\n")
+    _commit(git_vault)
+    b = git_vault / "raw" / "personal" / "b.md"
+    b.write_text(a.read_text(encoding="utf-8").replace("first note",
+                                                       "second note"),
+                 encoding="utf-8")
+    _prep.prepare_commit(paths=[str(b)])
+    assert "edited_at" not in _fm(b)
+
+
+def test_edit_committed_by_autosync_is_still_an_edit(git_vault):
+    p = _put(git_vault, "raw/personal/e.md",
+             f"---\ncontent_hash: {body_hash('before')}\nkind: source\n"
+             "word_count: 1\n---\nbefore\n")
+    _commit(git_vault, "original")
+    p.write_text(p.read_text(encoding="utf-8").replace("before\n", "after\n"),
+                 encoding="utf-8")
+    _commit(git_vault, "autosync")          # HEAD already has the edit
+    _prep.prepare_commit(paths=[str(p)])
+    assert len(_fm(p)["edited_at"]) == 1
+
+
+def test_uncommitted_edit_is_an_edit(git_vault):
+    p = _put(git_vault, "raw/personal/u.md",
+             f"---\ncontent_hash: {body_hash('v1')}\nkind: source\n"
+             "word_count: 1\n---\nv1\n")
+    _commit(git_vault)
+    p.write_text(p.read_text(encoding="utf-8").replace("v1\n", "v2\n"),
+                 encoding="utf-8")
+    _prep.prepare_commit(paths=[str(p)])
+    assert len(_fm(p)["edited_at"]) == 1

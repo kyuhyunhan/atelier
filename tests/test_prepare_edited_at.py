@@ -21,7 +21,7 @@ from .prepare_support import (
     split,
 )
 
-WINTER = datetime(2026, 12, 4, 17, 18, 35, tzinfo=UTC)
+WINTER = datetime(2026, 1, 15, 12, 0, 0, tzinfo=UTC)
 SUMMER = datetime(2026, 7, 1, 8, 0, 0, tzinfo=UTC)
 
 
@@ -63,7 +63,7 @@ def test_new_file_gets_hash_baseline_and_no_edited_at(atelier_env, monkeypatch):
 
 
 def test_word_count_only_change_gets_no_edited_at(atelier_env, monkeypatch):
-    """The 2026-12-04 incident: word_count recalculated on a fresh file."""
+    """A fresh file whose word_count is recalculated is not an edit."""
     _set(monkeypatch, "Europe/Paris")
     body = "alpha beta gamma\n"
     p = _src(atelier_env["wiki"], "wc.md", body_hash(body), body, word_count=271)
@@ -74,13 +74,13 @@ def test_word_count_only_change_gets_no_edited_at(atelier_env, monkeypatch):
     assert "edited_at" not in fm
 
 
-def test_body_edit_appends_exactly_one_berlin_stamp(atelier_env, monkeypatch):
+def test_body_edit_appends_exactly_one_zoned_stamp(atelier_env, monkeypatch):
     _set(monkeypatch, "Europe/Paris")
     p = _src(atelier_env["wiki"], "edit.md", body_hash("old body\n"),
              "new body text\n")
     _prep.prepare_commit(paths=[str(p)])
     fm = _fm(p)
-    assert fm["edited_at"] == [{"value": "2026-12-04T18:18:35+01:00",
+    assert fm["edited_at"] == [{"value": "2026-01-15T13:00:00+01:00",
                                 "precision": "second",
                                 "timezone": "Europe/Paris"}]
     assert fm["content_hash"] == body_hash("new body text\n")
@@ -110,7 +110,7 @@ def test_no_configured_tz_writes_true_utc(atelier_env, monkeypatch):
     p = _src(atelier_env["wiki"], "utc.md", body_hash("a\n"), "b\n")
     _prep.prepare_commit(paths=[str(p)])
     stamp = _fm(p)["edited_at"][0]
-    assert stamp["value"] == "2026-12-04T17:18:35+00:00"
+    assert stamp["value"] == "2026-01-15T12:00:00+00:00"
     assert stamp["timezone"] == "UTC"
 
 

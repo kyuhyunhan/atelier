@@ -17,6 +17,7 @@ from typing import Any
 import yaml
 
 from ...structure import resolver as _structure
+from ...util import clock as _clock
 from ...util import config as _config
 
 _TEMPLATES = ("product", "raw", "note", "learning")
@@ -35,10 +36,6 @@ def _builder_root() -> Path:
 
 def _now_iso_day() -> str:
     return datetime.now(UTC).date().isoformat()
-
-
-def _now_iso() -> str:
-    return datetime.now(UTC).astimezone().isoformat(timespec="seconds")
 
 
 def _entry_id(*, created_at: str, discriminator: str) -> str:
@@ -118,17 +115,14 @@ def new_doc(*, template: str, name: str,
         prov = legacy if (not (vault / canonical / personal).exists()
                           and (vault / legacy / personal).exists()) else canonical
         target = vault / prov / personal / f"{name}.md"
-        created = _now_iso()
+        stamp = _clock.stamp()
+        created = stamp["value"]
         fm = {
             "schema_version": 4,
             "entry_id": _entry_id(created_at=created, discriminator=name),
             "title": fields.get("title", name),
             "sensitivity": fields.get("sensitivity", "private"),
-            "created_at": [{
-                "value": created,
-                "precision": "second",
-                "timezone": "UTC",
-            }],
+            "created_at": [stamp],
             "embedded_assets": [],
             "word_count": 0,
             "source": fields.get("source", "manual"),

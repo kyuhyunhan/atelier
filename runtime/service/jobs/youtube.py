@@ -31,6 +31,7 @@ from typing import Any
 import yaml
 
 from ...structure import resolver as _structure
+from ...util import clock as _clock
 from ...util import config as _config
 
 _VTT_TIME_RX = re.compile(r"(\d{2}):(\d{2}):(\d{2})\.\d+")
@@ -255,10 +256,11 @@ def youtube_ingest(*, url: str,
         precise = (datetime.strptime(upload_date, "%Y%m%d")
                    .replace(tzinfo=UTC)
                    .isoformat(timespec="seconds"))
-        day = precise[:10]
+        created_entry = {"value": precise, "precision": "second",
+                         "timezone": "UTC"}
     except (TypeError, ValueError):
-        precise = _now_iso()
-        day = precise[:10]
+        created_entry = _clock.stamp()
+    day = created_entry["value"][:10]
 
     body: str
     status = "captioned"
@@ -299,6 +301,7 @@ def youtube_ingest(*, url: str,
     # `kind` nor `domain` and hard-coded `sensitivity: private`, so ingested talks
     # were invisible to v7 source accounting.
     channel = meta.get("channel") or meta.get("uploader")
+    file_body = f"# {title}\n\n{body}"
     fm: dict[str, Any] = {
         "schema_version": 7,
         "entry_id": entry_id,
@@ -307,12 +310,10 @@ def youtube_ingest(*, url: str,
         "domain": "knowledge",
         "sensitivity": "public",
         "attributed_to": channel or "youtube",   # PROV-O wasAttributedTo: the channel
-        "content_hash": "sha256:" + hashlib.sha256(body.encode("utf-8")).hexdigest(),
-        "created_at": [{
-            "value": precise,
-            "precision": "second",
-            "timezone": "UTC",
-        }],
+        # the schema's source convention: hash of the stripped FILE body
+        "content_hash": "sha256:" + hashlib.sha256(
+            file_body.strip().encode("utf-8")).hexdigest(),
+        "created_at": [created_entry],
         "collected_at": [{
             "value": _now_iso(),
             "source": "youtube",
@@ -335,7 +336,7 @@ def youtube_ingest(*, url: str,
     if language:
         fm["language"] = language
     serialized = yaml.safe_dump(fm, sort_keys=False, allow_unicode=True).rstrip()
-    target.write_text(f"---\n{serialized}\n---\n# {title}\n\n{body}",
+    target.write_text(f"---\n{serialized}\n---\n{file_body}",
                        encoding="utf-8")
 
     return {

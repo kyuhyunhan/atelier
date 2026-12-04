@@ -122,7 +122,7 @@ def check_preserved(before: str, after: str,
 
 # ── corpus ────────────────────────────────────────────────────────────────
 
-_BODY_PLAIN = "14 첫 구절 인용\n\n본문 첫 문단입니다. 두 번째 문장.\n둘째 줄.\n"
+_BODY_PLAIN = "첫 줄 인용문\n\n본문 첫 문단입니다. 두 번째 문장.\n둘째 줄.\n"
 _BODY_CODE = (
     "Intro line with trailing spaces   \n\n```python\nx = 1  # not words\n```\n"
     "\n![cover](images/cover.png)\nend"  # no trailing newline at EOF
@@ -155,7 +155,7 @@ def _plain_source_fm(h: str, extra: str = "") -> str:
         "kind: source\n"
         "schema_version: 7\n"
         "sensitivity: private\n"
-        "title: 가상 묵상 가\n"
+        "title: 가상 문서 가\n"
         "word_count: 999\n"
     )
 
@@ -244,7 +244,7 @@ def corpus() -> list[Case]:
         "kind: source\n"
         "schema_version: 7\n"
         "sensitivity: private\n"
-        "title: 가상 묵상 나\n"
+        "title: 가상 문서 나\n"
     )
     unsorted = (
         "title: unsorted keys\n"

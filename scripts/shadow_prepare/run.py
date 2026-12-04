@@ -37,6 +37,8 @@ _ALLOWED = {"word_count", "embedded_assets", "entry_id", "content_hash",
 
 def _copy_markdown(vault: Path, dst: Path) -> None:
     for src in _mig._files(vault):
+        if not src.is_file():        # broken symlink / directory: the real
+            continue                 # migration only warns on these
         out = dst / src.relative_to(vault)
         out.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, out)
@@ -49,12 +51,25 @@ def _content_roots() -> set[str]:
 
 def _snapshot(root: Path) -> dict[Path, str]:
     # bytes-faithful: no newline translation, so a line-ending change shows
-    return {p.relative_to(root): p.read_bytes().decode("utf-8")
-            for p in sorted(root.rglob("*.md"))}
+    # surrogateescape: a non-UTF-8 note (a migration warning) still compares
+    return {p.relative_to(root): p.read_bytes().decode("utf-8",
+                                                      "surrogateescape")
+            for p in sorted(root.rglob("*.md")) if p.is_file()}
+
+
+def _utf8(path: Path) -> bool:
+    try:
+        path.read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return False
+    return True
 
 
 def _findings(root: Path, rels: list[Path]) -> Counter[str]:
-    found = _validate.validate_paths([root / r for r in rels], vault_root=root)
+    # the validator reads text strictly; non-UTF-8 notes are migration
+    # warnings already, so they are left out of the before/after compare
+    paths = [root / r for r in rels if _utf8(root / r)]
+    found = _validate.validate_paths(paths, vault_root=root)
     # page_slug is vault-relative, so before/after compare across temp roots
     return Counter(f"{f.page_slug}|{f.rule_id}|{f.message}" for f in found)
 
@@ -72,7 +87,7 @@ def _check_prepare_rules(rel: Path, before: str, after: str) -> list[str]:
     old = yaml.safe_load(fb) or {}
     if "edited_at" in ka and ka.get("edited_at") != kb.get("edited_at"):
         out.append(f"{rel}: edited_at added or changed with no body edit")
-    if str(old.get("entry_id")) != "PENDING" and \
+    if str(old.get("entry_id", "")).strip().upper() != "PENDING" and \
             ka.get("entry_id") != kb.get("entry_id"):
         out.append(f"{rel}: entry_id changed")
     assets = old.get("embedded_assets")
@@ -115,8 +130,8 @@ def run(vault: Path) -> dict:
         # ── step 2: prepare over every content file ──────────────────────
         roots = _content_roots()
         content = [r for r in migrated if r.parts[0] in roots]
-        # prepare must see the temp copy as THE vault: the kindless-source
-        # rule and the migration marker are both resolved against it
+        # prepare must see the temp copy as THE vault: the outside-vault
+        # guard and the migration marker are both resolved against it
         real_root = _prep._vault_root
         _prep._vault_root = lambda: tmp
         try:

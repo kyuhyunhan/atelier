@@ -48,6 +48,7 @@ from typing import Any
 import yaml
 
 from ...structure import resolver as _structure
+from ...util import atomic_write as _atomic
 from ...util import clock as _clock
 from ...util import config as _config
 from ...util import source_hash as _source_hash
@@ -264,21 +265,12 @@ def _plan(path: Path, text: str, migrated: bool) -> tuple[list[str], str]:
 
 
 def _atomic_write(path: Path, text: str, expect: os.stat_result) -> None:
-    """Replace `path` (a symlink's target, never the link) with `text`, keeping
-    its mode. Raises _Skip if the file changed since `expect` was taken."""
-    target = path.resolve()
-    tmp = target.with_name(f".{target.name}.prepare.tmp")
     try:
-        with tmp.open("w", encoding="utf-8", newline="") as fh:
-            fh.write(text)
-        os.chmod(tmp, expect.st_mode & 0o7777)
-        now = target.stat()
-        if (now.st_mtime_ns, now.st_size) != (expect.st_mtime_ns,
-                                               expect.st_size):
-            raise _Skip("file changed while prepare was running")
-        os.replace(tmp, target)
-    finally:
-        tmp.unlink(missing_ok=True)
+        _atomic.replace_text(path, text, expect)
+    except _atomic.Changed as exc:
+        raise _Skip("file changed while prepare was running") from exc
+    except OSError as exc:
+        raise _Skip(f"write failed: {exc.__class__.__name__}") from exc
 
 
 def _rel(path: Path, vault: Path) -> Path | None:

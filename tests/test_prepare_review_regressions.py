@@ -359,3 +359,78 @@ def test_youtube_timestamps_share_one_zone(atelier_env, monkeypatch):
     fm = _fm(Path(out["path"]))
     assert fm["created_at"][0]["value"] == fm["collected_at"][0]["value"] \
         == "2026-02-02T10:00:00+01:00"
+
+
+# ── round 4 ───────────────────────────────────────────────────────────────
+
+
+def test_migration_keeps_mode_and_symlink(tmp_path):
+    import os
+    import stat
+    v = tmp_path / "v"
+    real = _put(v, "raw/real.md", "---\ncontent_hash: old\nkind: source\n---\nr\n")
+    os.chmod(real, 0o600)
+    link = v / "raw" / "link.md"
+    link.symlink_to(real)
+    report = _mig.migrate(v, apply=True)
+    assert report.errors == []
+    assert link.is_symlink()
+    assert _fm(real)["content_hash"] == body_hash("r")
+    assert stat.S_IMODE(real.stat().st_mode) == 0o600
+    assert not list((v / "raw").glob(".*.tmp"))
+
+
+def test_migration_never_writes_through_a_link_leaving_the_vault(tmp_path):
+    v = tmp_path / "v"
+    outside = _put(tmp_path, "outside/o.md",
+                   "---\ncontent_hash: old\nkind: source\n---\no\n")
+    before = outside.read_bytes()
+    (v / "raw").mkdir(parents=True)
+    (v / "raw" / "out.md").symlink_to(outside)
+    report = _mig.migrate(v, apply=True)
+    assert outside.read_bytes() == before
+    assert any("outside the vault" in e for e in report.errors)
+
+
+def test_migration_survives_unreadable_paths(tmp_path):
+    from runtime.util import source_hash as _sh
+    v = tmp_path / "v"
+    _put(v, "raw/a.md", "---\ncontent_hash: old\nkind: source\n---\na\n")
+    (v / "raw" / "broken.md").symlink_to(v / "raw" / "nowhere.md")
+    (v / "raw" / "dir.md").mkdir()
+    report = _mig.migrate(v, apply=True)
+    assert report.errors == [] and len(report.warnings) == 2
+    assert _sh.migrated(v)
+
+
+def test_write_error_is_skipped_and_the_batch_continues(atelier_env,
+                                                        monkeypatch):
+    from runtime.util import atomic_write as _atomic
+    vault = atelier_env["wiki"]
+    a = _put(vault, "raw/a.md", "---\nkind: source\nword_count: 9\n---\na\n")
+    b = _put(vault, "raw/b.md", "---\nkind: source\nword_count: 9\n---\nb\n")
+    real = _atomic.replace_text
+
+    def fail_on_a(path, text, expect):
+        if path.name == "a.md":
+            raise PermissionError("read-only")
+        return real(path, text, expect)
+
+    monkeypatch.setattr(_atomic, "replace_text", fail_on_a)
+    out = _prep.prepare_commit(paths=[str(a), str(b)])
+    assert out["skipped"] == [{"path": str(a),
+                               "reason": "write failed: PermissionError"}]
+    assert [m["path"] for m in out["modified"]] == [str(b)]
+    assert _fm(b)["word_count"] == 1
+
+
+def test_shadow_handles_non_utf8_and_lowercase_pending(tmp_path):
+    from scripts.shadow_prepare import run as _shadow
+    v = tmp_path / "v"
+    (v / "workshop").mkdir(parents=True)
+    (v / "workshop" / "latin1.md").write_bytes(b"caf\xe9\n")
+    _put(v, "raw/p.md", "---\ncreated_at:\n- value: '2026-01-01'\n"
+                        "entry_id: pending\nkind: source\ntitle: p\n"
+                        "word_count: 1\n---\nbody\n")
+    result = _shadow.run(v)
+    assert result["violations"] == []

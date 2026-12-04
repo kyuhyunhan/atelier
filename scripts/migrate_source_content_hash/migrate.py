@@ -19,8 +19,12 @@ Safety properties:
   an unclosed fence or non-UTF-8 bytes → an error, and no marker is
   written. The same problems in any other file are only warnings: an
   unrelated note can never block the migration.
-- **Sources only** (prepare.is_source: `kind: source`, or no `kind` under
-  the content root). Claims and entities keep their own convention.
+- **Sources only** (prepare.is_source: `kind: source`, the schema's class
+  field). Claims, entities and kindless legacy pages are left alone.
+- **Safe writes** (runtime.util.atomic_write): atomic, a symlink's target is
+  rewritten and the link kept, the mode is kept, a file that changed since
+  it was read is not written. A symlink whose target is outside the vault
+  is never followed for writing.
 - **No edited_at.** A hash fix is not an edit.
 - **Idempotent + reversible via git.** A second run changes nothing.
 - **Marker.** A clean `--apply` (no errors) writes
@@ -33,7 +37,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import sys
 from dataclasses import asdict, dataclass, field
@@ -42,6 +45,7 @@ from pathlib import Path
 import yaml
 
 from runtime.service.jobs.prepare import _FM_RE, is_source
+from runtime.util import atomic_write as _atomic
 from runtime.util import clock as _clock
 from runtime.util import source_hash as _source_hash
 from runtime.util.source_hash import source_body_hash as body_hash
@@ -95,7 +99,13 @@ def migrate(vault: Path, *, apply: bool = False) -> Report:
     report = Report(applied=apply)
     for p in _files(vault):
         report.scanned += 1
-        raw = p.read_bytes()
+        try:
+            before = p.stat()
+            raw = p.read_bytes()
+        except OSError as exc:      # broken symlink, directory, permissions
+            report.warnings.append(
+                f"{p}: unreadable: {exc.__class__.__name__}")
+            continue
         looks_source = bool(_KIND_SOURCE_RE.search(raw))
 
         def problem(msg: str, path: Path = p, src: bool = looks_source) -> None:
@@ -140,12 +150,19 @@ def migrate(vault: Path, *, apply: bool = False) -> Report:
         if problem:
             report.errors.append(f"{p}: {problem}")
             continue
-        report.would_change.append(str(p))
+        try:
+            p.resolve().relative_to(vault.resolve())
+        except ValueError:
+            report.errors.append(f"{p}: symlink to a file outside the vault")
+            continue
         if apply:
-            tmp = p.with_name(f".{p.name}.migrate.tmp")
-            with tmp.open("w", encoding="utf-8", newline="") as fh:
-                fh.write(new_text)
-            os.replace(tmp, p)
+            try:
+                _atomic.replace_text(p, new_text, before)
+            except (_atomic.Changed, OSError) as exc:
+                report.errors.append(
+                    f"{p}: not written: {exc.__class__.__name__}")
+                continue
+        report.would_change.append(str(p))
     if apply and not report.errors:
         marker = _source_hash.marker_path(vault)
         marker.parent.mkdir(parents=True, exist_ok=True)

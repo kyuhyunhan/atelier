@@ -241,12 +241,14 @@ async def _h_new_doc(template: str, name: str,
 
 
 async def _h_prepare_commit(paths: list[str] | None = None,
-                             dry_run: bool = False
+                             dry_run: bool = False,
+                             scan_all: bool = False
                              ) -> dict[str, Any]:
-    """Recalculate word_count / embedded_assets / edited_at for
-    pre-commit hygiene. LLM facets reclassification is deferred."""
+    """Pre-commit hygiene on explicit paths (or scan_all=True): word_count,
+    embedded_assets, PENDING entry_id, and for sources the body content_hash
+    plus one edited_at stamp when the body really changed."""
     from .jobs import prepare as _jp
-    return _jp.prepare_commit(paths=paths, dry_run=dry_run)
+    return _jp.prepare_commit(paths=paths, dry_run=dry_run, scan_all=scan_all)
 
 
 async def _h_youtube(url: str, role: str = "librarian-territory",
@@ -839,9 +841,11 @@ def _register_v01_tools() -> None:
                      claim=_claims.Claim.WIKI_WRITE,
                      lock_role=_claims.WriterRole.WIKI))
     register(ToolDef("atelier_prepare_commit",
-                     "Pre-commit hygiene: recalculate word_count, "
-                     "embedded_assets, edited_at. LLM facets reclass "
-                     "is deferred.",
+                     "Pre-commit hygiene on explicit paths (scan_all=True "
+                     "for the whole content root): word_count, "
+                     "embedded_assets, PENDING entry_id; for sources the "
+                     "body content_hash and an edited_at stamp only when "
+                     "the body really changed.",
                      _h_prepare_commit,
                      claim=_claims.Claim.WIKI_WRITE,
                      lock_role=_claims.WriterRole.WIKI))

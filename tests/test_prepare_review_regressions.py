@@ -842,3 +842,52 @@ def test_edit_to_a_korean_named_file_is_found(git_vault):
     _commit(git_vault, "autosync")
     _prep.prepare_commit(paths=[str(p)])
     assert len(_fm(p)["edited_at"]) == 1
+
+
+# ── round 13 ──────────────────────────────────────────────────────────────
+
+
+def test_deleted_and_recreated_path_with_a_space_does_not_crash(git_vault):
+    """The matching version is OLDER than the delete commit, so the lookup
+    must read past cat-file's `<spec> missing` line for the deletion."""
+    rel = "raw/personal/my note.md"
+    p = _put(git_vault, rel, f"---\ncontent_hash: {body_hash('v1')}\n"
+                             "kind: source\nword_count: 1\n---\nv1\n")
+    _commit(git_vault, "add v1")
+    p.unlink()
+    _commit(git_vault, "delete")
+    p = _put(git_vault, rel, f"---\ncontent_hash: {body_hash('v1')}\n"
+                             "kind: source\nword_count: 2\n---\nv1 restored\n")
+    _commit(git_vault, "re-create from an old copy")
+    _prep.prepare_commit(paths=[str(p)])
+    assert len(_fm(p)["edited_at"]) == 1
+
+
+@pytest.mark.parametrize("name", ['q"x.md', "a [1].md"])
+def test_special_characters_in_names(git_vault, name):
+    other = _put(git_vault, "raw/personal/a 1.md",
+                 f"---\ncontent_hash: {body_hash('other')}\nkind: source\n"
+                 "---\nother\n")
+    _commit(git_vault, "other file alone")     # a commit only `a 1.md` is in
+    _put(git_vault, f"raw/personal/{name}",
+             f"---\ncontent_hash: {body_hash('mine')}\nkind: source\n"
+             "word_count: 1\n---\nmine\n")
+    _commit(git_vault)
+    from runtime.service.jobs import prepare as _p
+    rel = Path("raw/personal") / name
+    assert _p._hash_in_history(git_vault, rel, body_hash("mine")) is True
+    # a glob-like name never reads another file's history
+    assert _p._hash_in_history(git_vault, rel, body_hash("other")) is False
+    assert other.exists()
+
+
+def test_unborn_branch_is_a_baseline(atelier_env):
+    vault = atelier_env["wiki"]
+    vault.mkdir(parents=True, exist_ok=True)
+    _git(vault, "init", "-q")
+    mark_migrated(vault)
+    p = _put(vault, "raw/personal/imp.md",
+             f"---\ncontent_hash: {raw_body_hash('imported')}\nkind: source\n"
+             "word_count: 1\n---\nimported\n")
+    _prep.prepare_commit(paths=[str(p)])
+    assert "edited_at" not in _fm(p)

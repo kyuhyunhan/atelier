@@ -40,7 +40,10 @@ body hash (some committed version of it hashes to it); a new file, a copy of
 another note, or a hash written by another tool never matches and is a
 baseline. Autosync committing an edit before prepare runs does not hide it:
 the version before the edit is still in history. Without git the plain
-mismatch rule applies. A non-blank placeholder (e.g. youtube's
+mismatch rule applies. Two consequences of judging against committed
+history: a copy of a note that was committed unchanged and then edited is
+an edit (its committed state changed); and of two edits made before any
+commit, only the first is stamped (the second is rebaselined). A non-blank placeholder (e.g. youtube's
 "(no captions available)") is real content, so replacing it is an edit.
 An existing `edited_at` that is not a block list is never rewritten: the file
 is skipped instead.
@@ -322,43 +325,54 @@ def _hash_in_history(vault: Path, rel: Path, stored: str) -> bool | None:
     its repository works too. All versions are read in one `cat-file` call.
     """
     import subprocess
-    # quotepath off: non-ASCII paths come back raw, not octal-escaped
     git = ["git", "-C", str(vault), "-c", "core.quotepath=off"]
     try:
+        # -z: paths come back raw and NUL-terminated (spaces, quotes, any
+        # non-ASCII); :(literal): no glob matching against other files
         log = subprocess.run(
-            [*git, "log", "--follow", "--format=%x00%H", "--name-only",
-             "--", rel.as_posix()],
+            [*git, "log", "-z", "--follow", "--format=%x01%H", "--name-only",
+             "--", f":(literal){rel.as_posix()}"],
             capture_output=True, timeout=30, check=True).stdout
     except (OSError, subprocess.SubprocessError):
-        return None
+        # inside a repo with no commits yet: no version can exist
+        try:
+            subprocess.run([*git, "rev-parse", "--is-inside-work-tree"],
+                           capture_output=True, timeout=10, check=True)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return False
     specs: list[bytes] = []
-    for record in log.split(b"\x00")[1:]:
-        lines = [ln for ln in record.split(b"\n") if ln.strip()]
-        if len(lines) >= 2:                 # merges list no path: skipped
-            specs.append(lines[0] + b":" + lines[-1])
+    for record in log.split(b"\x01")[1:]:
+        sha, _, rest = record.partition(b"\x00")
+        path = rest.lstrip(b"\n").split(b"\x00", 1)[0]
+        if sha and path:                    # merges list no path: skipped
+            specs.append(sha + b":" + path)
     if not specs:
         return False
     try:
         out = subprocess.run(
-            [*git, "cat-file", "--batch"], input=b"\n".join(specs) + b"\n",
+            [*git, "cat-file", "--batch=%(objecttype) %(objectsize)"],
+            input=b"\n".join(specs) + b"\n",
             capture_output=True, timeout=60, check=True).stdout
-    except (OSError, subprocess.SubprocessError):
-        return None
-    pos = 0
-    while pos < len(out):
-        nl = out.index(b"\n", pos)
-        header = out[pos:nl].split()
-        pos = nl + 1
-        if len(header) != 3:                # "<spec> missing"
-            continue
-        size = int(header[2])
-        blob, pos = out[pos:pos + size], pos + size + 1
-        try:
-            m = _FM_RE.match(blob.decode("utf-8"))
-        except UnicodeDecodeError:
-            continue
-        if m and body_hash(m.group(4)) == stored:
-            return True
+        pos = 0
+        while pos < len(out):
+            nl = out.index(b"\n", pos)
+            header = out[pos:nl]
+            pos = nl + 1
+            if header.endswith(b" missing"):   # e.g. the commit deleting it
+                continue
+            kind, size = header.split(b" ")
+            blob, pos = out[pos:pos + int(size)], pos + int(size) + 1
+            if kind != b"blob":
+                continue
+            try:
+                m = _FM_RE.match(blob.decode("utf-8"))
+            except UnicodeDecodeError:
+                continue
+            if m and body_hash(m.group(4)) == stored:
+                return True
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None                         # unparseable: plain rule
     return False
 
 

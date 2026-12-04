@@ -848,8 +848,9 @@ def test_edit_to_a_korean_named_file_is_found(git_vault):
 
 
 def test_deleted_and_recreated_path_with_a_space_does_not_crash(git_vault):
-    """The matching version is OLDER than the delete commit, so the lookup
-    must read past cat-file's `<spec> missing` line for the deletion."""
+    """A deleted and re-created path (one space in it, which once crashed
+    the cat-file parser) is a new file: its history stops at the re-add,
+    so a hash restored from the deleted version is a baseline."""
     rel = "raw/personal/my note.md"
     p = _put(git_vault, rel, f"---\ncontent_hash: {body_hash('v1')}\n"
                              "kind: source\nword_count: 1\n---\nv1\n")
@@ -859,8 +860,8 @@ def test_deleted_and_recreated_path_with_a_space_does_not_crash(git_vault):
     p = _put(git_vault, rel, f"---\ncontent_hash: {body_hash('v1')}\n"
                              "kind: source\nword_count: 2\n---\nv1 restored\n")
     _commit(git_vault, "re-create from an old copy")
-    _prep.prepare_commit(paths=[str(p)])
-    assert len(_fm(p)["edited_at"]) == 1
+    out = _prep.prepare_commit(paths=[str(p)])
+    assert out["skipped"] == [] and "edited_at" not in _fm(p)
 
 
 @pytest.mark.parametrize("name", ['q"x.md', "a [1].md"])
@@ -891,3 +892,49 @@ def test_unborn_branch_is_a_baseline(atelier_env):
              "word_count: 1\n---\nimported\n")
     _prep.prepare_commit(paths=[str(p)])
     assert "edited_at" not in _fm(p)
+
+
+# ── round 14 ──────────────────────────────────────────────────────────────
+
+
+def test_committed_copy_of_a_note_is_a_baseline(git_vault):
+    body = "line one\nline two\nline three\n"
+    a = _put(git_vault, "raw/personal/a.md",
+             f"---\ncontent_hash: {body_hash(body)}\nkind: source\n"
+             f"word_count: 6\n---\n{body}")
+    _commit(git_vault, "original")
+    b = git_vault / "raw" / "personal" / "b.md"
+    b.write_text(a.read_text(encoding="utf-8") + "line four\n",
+                 encoding="utf-8")
+    _commit(git_vault, "autosync: the copy, already edited")
+    _prep.prepare_commit(paths=[str(b)])
+    assert "edited_at" not in _fm(b)
+
+
+def test_uncommitted_rename_with_an_edit_is_an_edit(git_vault):
+    old = _put(git_vault, "raw/personal/old.md",
+               f"---\ncontent_hash: {body_hash('v1')}\nkind: source\n"
+               "word_count: 1\n---\nv1\n")
+    _commit(git_vault)
+    new = git_vault / "raw" / "personal" / "new.md"
+    new.write_text(old.read_text(encoding="utf-8").replace("v1\n", "v2\n"),
+                   encoding="utf-8")
+    old.unlink()                              # renamed, not committed yet
+    _prep.prepare_commit(paths=[str(new)])
+    assert len(_fm(new)["edited_at"]) == 1
+
+
+def test_git_failure_in_a_repo_falls_back_to_the_plain_rule(git_vault,
+                                                             monkeypatch):
+    import subprocess as _sp
+
+    from runtime.service.jobs import prepare as _p
+    real = _sp.run
+
+    def flaky(cmd, *a, **kw):
+        if "log" in cmd:
+            raise _sp.TimeoutExpired(cmd, 60)
+        return real(cmd, *a, **kw)
+
+    monkeypatch.setattr(_sp, "run", flaky)
+    assert _p._hash_in_history(git_vault, Path("raw/x.md"), "sha256:x") is None

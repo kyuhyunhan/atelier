@@ -40,10 +40,11 @@ body hash (some committed version of it hashes to it); a new file, a copy of
 another note, or a hash written by another tool never matches and is a
 baseline. Autosync committing an edit before prepare runs does not hide it:
 the version before the edit is still in history. Without git the plain
-mismatch rule applies. Two consequences of judging against committed
-history: a copy of a note that was committed unchanged and then edited is
-an edit (its committed state changed); and of two edits made before any
-commit, only the first is stamped (the second is rebaselined). A non-blank placeholder (e.g. youtube's
+mismatch rule applies. History follows renames (committed, or still
+uncommitted: a work-tree deletion whose HEAD body had the stored hash) but
+never crosses a copy or an add, so a duplicated note is judged only by its
+own versions. Of two edits made before any commit, only the first is
+stamped (the second is rebaselined). A non-blank placeholder (e.g. youtube's
 "(no captions available)") is real content, so replacing it is an edit.
 An existing `edited_at` that is not a block list is never rewritten: the file
 is skipped instead.
@@ -326,34 +327,51 @@ def _hash_in_history(vault: Path, rel: Path, stored: str) -> bool | None:
     """
     import subprocess
     git = ["git", "-C", str(vault), "-c", "core.quotepath=off"]
+
+    def run(*args: str, data: bytes | None = None) -> bytes:
+        return subprocess.run([*git, *args], input=data, capture_output=True,
+                              timeout=60, check=True).stdout
+
     try:
-        # -z: paths come back raw and NUL-terminated (spaces, quotes, any
-        # non-ASCII); :(literal): no glob matching against other files
-        log = subprocess.run(
-            [*git, "log", "-z", "--follow", "--format=%x01%H", "--name-only",
-             "--", f":(literal){rel.as_posix()}"],
-            capture_output=True, timeout=30, check=True).stdout
+        # -z: raw NUL-terminated paths; :(literal): no glob matching;
+        # --name-status: tells a rename (R) from a copy (C) or an add (A)
+        log = run("log", "-z", "--follow", "--format=%x01%H", "--name-status",
+                  "--", f":(literal){rel.as_posix()}")
     except (OSError, subprocess.SubprocessError):
-        # inside a repo with no commits yet: no version can exist
-        try:
-            subprocess.run([*git, "rev-parse", "--is-inside-work-tree"],
-                           capture_output=True, timeout=10, check=True)
+        try:                                 # only an unborn HEAD means
+            run("rev-parse", "--is-inside-work-tree")   # "no version yet"
         except (OSError, subprocess.SubprocessError):
             return None
-        return False
+        try:
+            run("rev-parse", "--verify", "-q", "HEAD")
+        except (OSError, subprocess.SubprocessError):
+            return False
+        return None
     specs: list[bytes] = []
     for record in log.split(b"\x01")[1:]:
         sha, _, rest = record.partition(b"\x00")
-        path = rest.lstrip(b"\n").split(b"\x00", 1)[0]
-        if sha and path:                    # merges list no path: skipped
-            specs.append(sha + b":" + path)
+        fields = rest.lstrip(b"\n").split(b"\x00")
+        if not sha or len(fields) < 2 or not fields[0]:
+            continue                          # a merge lists no status
+        status = fields[0][:1]
+        path = fields[2] if status in (b"R", b"C") and len(fields) > 2 \
+            else fields[1]
+        specs.append(sha + b":" + path)
+        if status in (b"A", b"C"):            # the file began here: never
+            break                             # read an original's history
     if not specs:
-        return False
+        # no history under this path: maybe an uncommitted rename — a file
+        # deleted from the work tree whose HEAD body had the stored hash
+        try:
+            gone = run("ls-files", "--deleted", "-z").split(b"\x00")
+        except (OSError, subprocess.SubprocessError):
+            return None
+        specs = [b"HEAD:" + g for g in gone if g.endswith(b".md")]
+        if not specs:
+            return False
     try:
-        out = subprocess.run(
-            [*git, "cat-file", "--batch=%(objecttype) %(objectsize)"],
-            input=b"\n".join(specs) + b"\n",
-            capture_output=True, timeout=60, check=True).stdout
+        out = run("cat-file", "--batch=%(objecttype) %(objectsize)",
+                  data=b"\n".join(specs) + b"\n")
         pos = 0
         while pos < len(out):
             nl = out.index(b"\n", pos)

@@ -18,6 +18,10 @@ import hashlib
 from pathlib import Path
 
 MARKER_NAME = "source-content-hash.yaml"
+# Bump when source_body_hash changes: a marker for another version means the
+# stored hashes follow an older rule, so edit detection must stay off until
+# the migration runs again.
+HASH_VERSION = 1
 
 
 def source_body_hash(body: str) -> str:
@@ -31,4 +35,9 @@ def marker_path(vault: Path) -> Path:
 
 
 def migrated(vault: Path) -> bool:
-    return marker_path(vault).is_file()
+    import yaml
+    try:
+        data = yaml.safe_load(marker_path(vault).read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError):
+        return False
+    return isinstance(data, dict) and data.get("version") == HASH_VERSION

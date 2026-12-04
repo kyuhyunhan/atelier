@@ -12,8 +12,8 @@ For each input file it may change only these top-level frontmatter keys:
                        when the body really changed, i.e. the stored
                        content_hash no longer matches the body
 
-A source is `kind: source`, or a doc with no `kind` under the content root
-(schema-4 personal docs). Other kinds (claims, entities) keep their own
+A source is a node with `kind: source` (the schema's class field). Other
+kinds (claims, entities) and legacy pages with no `kind` keep their own
 content_hash convention and never get edited_at here.
 
 Edit detection needs every source on the body hash, which the one-time
@@ -30,7 +30,9 @@ other key block keep their exact bytes; only the blocks above are replaced, or
 inserted at their sorted position. Before writing, the new frontmatter is
 parsed and must equal the old one plus exactly the planned changes; otherwise
 the file is not written and is reported in `skipped`. A frontmatter with mixed
-line endings is skipped. A second run is a no-op.
+line endings, an unreadable file, or a file that changes while prepare runs is
+skipped. Writes are atomic and keep the file's mode; a symlink's target is
+updated in place of the link. A second run is a no-op.
 
 `paths=None` runs nothing unless `scan_all=True`; `paths=[]` is a no-op.
 Relative paths resolve against the vault root; a path outside the vault is
@@ -84,19 +86,9 @@ def _detect_assets(body: str) -> list[str]:
 body_hash = _source_hash.source_body_hash
 
 
-def _content_roots() -> set[str]:
-    return {str(_structure.content_root()).strip("/"),
-            str(_structure.legacy_content_root()).strip("/")}
-
-
-def is_source(fm: dict[str, Any], rel_path: Path | None) -> bool:
-    """`kind: source`, or no `kind` and the file sits under the content root."""
-    kind = fm.get("kind")
-    if kind is not None:
-        return kind == "source"
-    if rel_path is None or not rel_path.parts:
-        return False
-    return rel_path.parts[0] in _content_roots()
+def is_source(fm: dict[str, Any]) -> bool:
+    """A v7 Source node: the schema classes nodes by their `kind` field."""
+    return fm.get("kind") == "source"
 
 
 # ── text-level frontmatter patching ───────────────────────────────────────
@@ -200,8 +192,7 @@ def _append_stamp(blocks: Blocks, current: Any, stamp: dict[str, str]) -> None:
     _set_block(blocks, "edited_at", _dump_key("edited_at", [stamp]))
 
 
-def _plan(path: Path, rel: Path | None, text: str,
-          migrated: bool) -> tuple[list[str], str]:
+def _plan(path: Path, text: str, migrated: bool) -> tuple[list[str], str]:
     """(changed keys, new text). Raises _Skip when the file must be left
     alone."""
     m = _FM_RE.match(text)
@@ -244,7 +235,7 @@ def _plan(path: Path, rel: Path | None, text: str,
         if old_assets != assets:
             put("embedded_assets", assets)
 
-    if is_source(fm, rel):
+    if is_source(fm):
         new_hash = body_hash(body)
         stored = fm.get("content_hash")
         if stored != new_hash:
@@ -272,11 +263,22 @@ def _plan(path: Path, rel: Path | None, text: str,
     return changed, open_fence + new_fm + close_fence + body
 
 
-def _atomic_write(path: Path, text: str) -> None:
-    tmp = path.with_name(f".{path.name}.prepare.tmp")
-    with tmp.open("w", encoding="utf-8", newline="") as fh:
-        fh.write(text)
-    os.replace(tmp, path)
+def _atomic_write(path: Path, text: str, expect: os.stat_result) -> None:
+    """Replace `path` (a symlink's target, never the link) with `text`, keeping
+    its mode. Raises _Skip if the file changed since `expect` was taken."""
+    target = path.resolve()
+    tmp = target.with_name(f".{target.name}.prepare.tmp")
+    try:
+        with tmp.open("w", encoding="utf-8", newline="") as fh:
+            fh.write(text)
+        os.chmod(tmp, expect.st_mode & 0o7777)
+        now = target.stat()
+        if (now.st_mtime_ns, now.st_size) != (expect.st_mtime_ns,
+                                               expect.st_size):
+            raise _Skip("file changed while prepare was running")
+        os.replace(tmp, target)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def _rel(path: Path, vault: Path) -> Path | None:
@@ -313,21 +315,26 @@ def prepare_commit(*, paths: list[str] | None = None, dry_run: bool = False,
         if not p.exists():
             missing.append(str(p))
             continue
-        rel = _rel(p, vault)
-        if rel is None:
+        if _rel(p, vault) is None:
             skipped.append({"path": str(p), "reason": "outside the vault"})
             continue
-        with p.open(encoding="utf-8", newline="") as fh:
-            text = fh.read()
         try:
-            keys, new_text = _plan(p, rel, text, migrated)
+            before = p.resolve().stat()
+            with p.open(encoding="utf-8", newline="") as fh:
+                text = fh.read()
+        except (UnicodeDecodeError, OSError) as exc:
+            skipped.append({"path": str(p),
+                            "reason": f"unreadable: {exc.__class__.__name__}"})
+            continue
+        try:
+            keys, new_text = _plan(p, text, migrated)
+            if keys and not dry_run:
+                _atomic_write(p, new_text, before)
         except _Skip as why:
             skipped.append({"path": str(p), "reason": str(why)})
             continue
         if keys:
             modified.append({"path": str(p), "fields": keys})
-            if not dry_run:
-                _atomic_write(p, new_text)
 
     return {
         "vault": str(vault),

@@ -97,26 +97,37 @@ def test_old_youtube_hash_is_a_silent_baseline(atelier_env):
     assert "edited_at" not in fm
 
 
-def test_kindless_doc_under_content_root_is_a_source(atelier_env):
-    vault = atelier_env["wiki"]
-    mark_migrated(vault)
-    p = _put(vault, "raw/personal/diary/d.md",
-             "---\nschema_version: 4\ntitle: d\nword_count: 1\n---\nfirst\n")
-    _prep.prepare_commit(paths=[str(p)])
-    assert _fm(p)["content_hash"] == body_hash("first")
-    assert "edited_at" not in _fm(p)
-    text = p.read_text(encoding="utf-8").replace("first\n", "second draft\n")
-    p.write_text(text, encoding="utf-8")
-    _prep.prepare_commit(paths=[str(p)])
-    assert len(_fm(p)["edited_at"]) == 1
-
-
-def test_kindless_doc_outside_content_root_is_untouched(atelier_env):
-    p = _put(atelier_env["wiki"], "graph/x.md",
+@pytest.mark.parametrize("rel", ["raw/personal/diary/d.md",
+                                 "raw/learning/notes/2026-01/n.md",
+                                 "graph/x.md"])
+def test_kindless_legacy_page_is_never_treated_as_a_source(atelier_env, rel):
+    """The schema classes nodes by `kind` (rule 3): no path-based guess."""
+    mark_migrated(atelier_env["wiki"])
+    p = _put(atelier_env["wiki"], rel,
              "---\ncontent_hash: keep\ntitle: x\nword_count: 1\n---\nbody\n")
     _prep.prepare_commit(paths=[str(p)])
     fm = _fm(p)
     assert fm["content_hash"] == "keep" and "edited_at" not in fm
+
+
+def test_new_doc_raw_is_a_valid_v7_source_tracked_by_prepare(atelier_env):
+    from runtime.lint import validate_v4 as _v
+    from runtime.service.jobs import new_doc as _nd
+    vault = atelier_env["wiki"]
+    mark_migrated(vault)
+    out = _nd.new_doc(template="raw", name="synthetic-capture",
+                      fields={"title": "가상 메모", "body": "first draft\n"})
+    p = Path(out["path"])
+    fm = _fm(p)
+    assert fm["kind"] == "source" and fm["schema_version"] == 7
+    assert fm["content_hash"] == body_hash("first draft\n")
+    assert _v.validate_paths([p], vault_root=vault) == []
+    _prep.prepare_commit(paths=[str(p)])          # word_count only
+    assert "edited_at" not in _fm(p)
+    p.write_text(p.read_text(encoding="utf-8").replace(
+        "first draft", "second draft"), encoding="utf-8")
+    _prep.prepare_commit(paths=[str(p)])
+    assert len(_fm(p)["edited_at"]) == 1
 
 
 def test_multiline_scalar_that_looks_like_a_key(atelier_env):
@@ -178,17 +189,19 @@ def test_shadow_findings_key_on_page_slug(tmp_path):
 # ── round 2 ───────────────────────────────────────────────────────────────
 
 
-def test_shadow_run_survives_plain_notes_and_sees_kindless_sources(tmp_path):
+def test_shadow_run_survives_plain_notes_and_checks_the_whole_vault(tmp_path):
     from scripts.shadow_prepare import run as _shadow
     v = tmp_path / "v"
     _put(v, "raw/k/plain.md", "plain note, no frontmatter\n")
     _put(v, "raw/k/fence.md", "---  \nkind: source\nword_count: 0\n---")
-    _put(v, "raw/personal/diary/nokind.md",
-         "---\nschema_version: 4\ntitle: n\nword_count: 1\n---\nbody\n")
+    _put(v, "raw/k/src.md",
+         "---\ncontent_hash: old\nkind: source\nword_count: 1\n---\nbody\n")
+    _put(v, "workshop/hr.md", "---\n\nnote that starts with a rule\n")
     result = _shadow.run(v)
     assert result["violations"] == []
-    # the kindless doc was treated as a source in the temp vault
-    assert result["prepare"]["changed_keys"].get("content_hash", 0) >= 1
+    assert result["migration"]["marker"] is True
+    assert result["migration"]["warnings"] == 1       # workshop/hr.md
+    assert result["migration"]["changed"] == 1
 
 
 def test_operational_source_writer_uses_the_body_hash(atelier_env):
@@ -242,3 +255,107 @@ def test_migration_marker_only_after_a_clean_apply(tmp_path):
     (v / "raw/bad.md").unlink()
     _mig.migrate(v, apply=True)
     assert _sh.migrated(v)
+
+
+# ── round 3 ───────────────────────────────────────────────────────────────
+
+
+def test_unrelated_broken_note_never_blocks_the_marker(tmp_path):
+    from runtime.util import source_hash as _sh
+    v = tmp_path / "v"
+    _put(v, "raw/a.md", "---\ncontent_hash: old\nkind: source\n---\na\n")
+    _put(v, "workshop/hr.md", "---\n\nSome note that starts with a rule\n")
+    (v / "workshop" / "latin1.md").write_bytes(b"caf\xe9\n")
+    report = _mig.migrate(v, apply=True)
+    assert report.errors == [] and len(report.warnings) == 2
+    assert _sh.migrated(v)
+
+
+def test_broken_source_still_blocks_the_marker(tmp_path):
+    from runtime.util import source_hash as _sh
+    v = tmp_path / "v"
+    _put(v, "raw/a.md", "---\nkind: source\ncontent_hash: x\n  : bad [\n---\nb\n")
+    assert _mig.migrate(v, apply=True).errors
+    assert not _sh.migrated(v)
+
+
+@pytest.mark.parametrize("line", ['"content_hash": sha256:old',
+                                  "? content_hash\n: sha256:old"])
+def test_hash_key_off_a_plain_line_is_an_error(tmp_path, line):
+    from runtime.util import source_hash as _sh
+    v = tmp_path / "v"
+    _put(v, "raw/q.md", f"---\n{line}\nkind: source\n---\nbody\n")
+    report = _mig.migrate(v, apply=True)
+    assert report.errors and report.missing_hash == []
+    assert not _sh.migrated(v)
+
+
+def test_marker_for_another_hash_version_is_not_migrated(tmp_path):
+    from runtime.util import source_hash as _sh
+    m = _sh.marker_path(tmp_path)
+    m.parent.mkdir(parents=True)
+    m.write_text(f"version: {_sh.HASH_VERSION + 1}\n", encoding="utf-8")
+    assert not _sh.migrated(tmp_path)
+    m.write_text(f"version: {_sh.HASH_VERSION}\n", encoding="utf-8")
+    assert _sh.migrated(tmp_path)
+
+
+def test_unreadable_file_is_skipped_and_the_batch_continues(atelier_env):
+    vault = atelier_env["wiki"]
+    a = _put(vault, "raw/a.md", "---\nkind: source\nword_count: 9\n---\na\n")
+    bad = vault / "raw" / "latin1.md"
+    bad.write_bytes(b"---\nkind: source\n---\ncaf\xe9\n")
+    (vault / "raw" / "dir.md").mkdir()
+    c = _put(vault, "raw/c.md", "---\nkind: source\nword_count: 9\n---\nc\n")
+    out = _prep.prepare_commit(paths=[str(a), str(bad),
+                                      str(vault / "raw" / "dir.md"), str(c)])
+    assert {s["path"] for s in out["skipped"]} == {
+        str(bad), str(vault / "raw" / "dir.md")}
+    assert _fm(a)["word_count"] == 1 and _fm(c)["word_count"] == 1
+
+
+def test_write_keeps_mode_and_updates_symlink_target(atelier_env):
+    import os
+    import stat
+    vault = atelier_env["wiki"]
+    target = _put(vault, "raw/real.md",
+                  "---\nkind: source\nword_count: 9\n---\nx\n")
+    os.chmod(target, 0o600)
+    link = vault / "raw" / "link.md"
+    link.symlink_to(target)
+    _prep.prepare_commit(paths=[str(link)])
+    assert link.is_symlink()
+    assert _fm(target)["word_count"] == 1
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+    assert not list((vault / "raw").glob(".*.tmp"))
+
+
+def test_file_changed_during_prepare_is_skipped_not_overwritten(
+        atelier_env, monkeypatch):
+    vault = atelier_env["wiki"]
+    p = _put(vault, "raw/race.md", "---\nkind: source\nword_count: 9\n---\nx\n")
+    real_plan = _prep._plan
+
+    def plan_then_user_saves(path, text, migrated):
+        out = real_plan(path, text, migrated)
+        path.write_text("---\nkind: source\nword_count: 9\n---\nuser edit!\n",
+                        encoding="utf-8")
+        return out
+
+    monkeypatch.setattr(_prep, "_plan", plan_then_user_saves)
+    out = _prep.prepare_commit(paths=[str(p)])
+    assert "user edit!" in p.read_text(encoding="utf-8")
+    assert out["skipped"][0]["reason"] == "file changed while prepare was running"
+
+
+def test_youtube_timestamps_share_one_zone(atelier_env, monkeypatch):
+    from runtime.service.jobs import youtube as _yt
+
+    from .test_prepare_and_youtube import _FAKE_METADATA, _FAKE_VTT
+    meta = {**_FAKE_METADATA, "upload_date": None}
+    out = _yt.youtube_ingest(url="https://youtube.com/watch?v=abc123",
+                             metadata_runner=lambda url: meta,
+                             text_fetcher=lambda url: _FAKE_VTT)
+    fm = _fm(Path(out["path"]))
+    assert fm["created_at"][0]["value"] == fm["collected_at"][0]["value"] \
+        == "2026-02-02T10:00:00+01:00"

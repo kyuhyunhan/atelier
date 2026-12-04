@@ -1,7 +1,8 @@
 """Shadow run: the source-hash migration + prepare_commit on a COPY of a vault.
 
-Never writes to the real vault. Copies raw/ (or provenance/) and graph/ to a
-temp dir, runs both steps there, and checks every file against its original:
+Never writes to the real vault. Copies every markdown file of the vault (the
+same set the migration scans; .git and other skipped dirs excluded) to a temp
+dir, runs both steps there, and checks every file against its original:
 
   migration  only the content_hash line may change (one line per file)
   prepare    only word_count / embedded_assets / entry_id / content_hash /
@@ -33,7 +34,17 @@ from tests.prepare_support import check_preserved, key_blocks, split
 
 _ALLOWED = {"word_count", "embedded_assets", "entry_id", "content_hash",
             "edited_at"}
-_TREES = ("raw", "provenance", "graph")
+
+def _copy_markdown(vault: Path, dst: Path) -> None:
+    for src in _mig._files(vault):
+        out = dst / src.relative_to(vault)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, out)
+
+
+def _content_roots() -> set[str]:
+    from runtime.structure import resolver as _structure
+    return {_structure.content_root(), _structure.legacy_content_root()}
 
 
 def _snapshot(root: Path) -> dict[Path, str]:
@@ -68,7 +79,7 @@ def _check_prepare_rules(rel: Path, before: str, after: str) -> list[str]:
     if isinstance(assets, list) and any(isinstance(a, dict) for a in assets) \
             and ka.get("embedded_assets") != kb.get("embedded_assets"):
         out.append(f"{rel}: dict embedded_assets rewritten")
-    if not _prep.is_source(old, rel) and \
+    if not _prep.is_source(old) and \
             ka.get("content_hash") != kb.get("content_hash"):
         out.append(f"{rel}: non-source content_hash changed")
     return out
@@ -77,15 +88,15 @@ def _check_prepare_rules(rel: Path, before: str, after: str) -> list[str]:
 def run(vault: Path) -> dict:
     tmp = Path(tempfile.mkdtemp(prefix="shadow-prepare-"))
     try:
-        for tree in _TREES:
-            if (vault / tree).exists():
-                shutil.copytree(vault / tree, tmp / tree)
+        _copy_markdown(vault, tmp)
         original = _snapshot(tmp)
         violations: list[str] = []
 
         # ── step 1: migration ────────────────────────────────────────────
         report = _mig.migrate(tmp, apply=True)
         violations += [f"migration error: {e}" for e in report.errors]
+        if not report.marker:
+            violations.append("migration wrote no marker")
         migrated = _snapshot(tmp)
         for rel, before in original.items():
             after = migrated[rel]
@@ -102,7 +113,8 @@ def run(vault: Path) -> dict:
             violations.append("migration: file set changed")
 
         # ── step 2: prepare over every content file ──────────────────────
-        content = [r for r in migrated if r.parts[0] in ("raw", "provenance")]
+        roots = _content_roots()
+        content = [r for r in migrated if r.parts[0] in roots]
         # prepare must see the temp copy as THE vault: the kindless-source
         # rule and the migration marker are both resolved against it
         real_root = _prep._vault_root
@@ -130,9 +142,7 @@ def run(vault: Path) -> dict:
         all_rels = sorted(original)
         orig_dir = Path(tempfile.mkdtemp(prefix="shadow-orig-"))
         try:
-            for tree in _TREES:
-                if (vault / tree).exists():
-                    shutil.copytree(vault / tree, orig_dir / tree)
+            _copy_markdown(vault, orig_dir)
             before_f = _findings(orig_dir, all_rels)
             after_f = _findings(tmp, all_rels)
         finally:
@@ -145,7 +155,9 @@ def run(vault: Path) -> dict:
             "content_files": len(content),
             "migration": {"changed": len(report.would_change),
                           "missing_hash": len(report.missing_hash),
-                          "errors": len(report.errors)},
+                          "errors": len(report.errors),
+                          "warnings": len(report.warnings),
+                          "marker": bool(report.marker)},
             "prepare": {"modified": len(out["modified"]),
                         "skipped": len(out.get("skipped", [])),
                         "changed_keys": dict(changed_keys)},

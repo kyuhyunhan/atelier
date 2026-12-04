@@ -66,10 +66,6 @@ def _knowledge_root(vault: Path) -> Path:
     return new  # fresh vault: default to the canonical tree
 
 
-def _now_iso() -> str:
-    return datetime.now(UTC).astimezone().isoformat(timespec="seconds")
-
-
 def _which(cmd: str) -> str | None:
     return shutil.which(cmd)
 
@@ -314,7 +310,7 @@ def youtube_ingest(*, url: str,
         "content_hash": _source_hash.source_body_hash(file_body),
         "created_at": [created_entry],
         "collected_at": [{
-            "value": _now_iso(),
+            "value": _clock.now_iso(),
             "source": "youtube",
             "note": f"video_id={video_id}",
         }],

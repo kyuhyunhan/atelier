@@ -13,8 +13,12 @@ Safety properties:
   lines, exactly one differing line (the hash line), the frontmatter still
   parses, and every other key loads to the same value. Any failure is an
   error, and that file is left untouched.
-- **Ambiguity is an error, not a guess.** Two `content_hash:` lines,
-  unparseable YAML, or a frontmatter fence that doesn't close → reported.
+- **Ambiguity is an error, not a guess.** For a file that is (or, when it
+  cannot be parsed, looks like) a `kind: source` node: two `content_hash:`
+  lines, a hash key not on a plain `content_hash:` line, unparseable YAML,
+  an unclosed fence or non-UTF-8 bytes → an error, and no marker is
+  written. The same problems in any other file are only warnings: an
+  unrelated note can never block the migration.
 - **Sources only** (prepare.is_source: `kind: source`, or no `kind` under
   the content root). Claims and entities keep their own convention.
 - **No edited_at.** A hash fix is not an edit.
@@ -44,6 +48,8 @@ from runtime.util.source_hash import source_body_hash as body_hash
 
 _HASH_LINE_RE = re.compile(r"^content_hash:[^\r\n]*(?=\r?\n|\Z)", re.MULTILINE)
 _SKIP_DIRS = {".git", "node_modules", ".obsidian"}
+_KIND_SOURCE_RE = re.compile(rb"^kind:[ \t]*['\"]?source['\"]?[ \t]*\r?$",
+                             re.MULTILINE)
 
 
 @dataclass
@@ -53,6 +59,7 @@ class Report:
     would_change: list[str] = field(default_factory=list)
     missing_hash: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
     marker: str | None = None
 
 
@@ -88,26 +95,38 @@ def migrate(vault: Path, *, apply: bool = False) -> Report:
     report = Report(applied=apply)
     for p in _files(vault):
         report.scanned += 1
-        with p.open(encoding="utf-8", newline="") as fh:
-            text = fh.read()
+        raw = p.read_bytes()
+        looks_source = bool(_KIND_SOURCE_RE.search(raw))
+
+        def problem(msg: str, path: Path = p, src: bool = looks_source) -> None:
+            (report.errors if src else report.warnings).append(f"{path}: {msg}")
+
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            problem("not UTF-8")
+            continue
         if not text.startswith("---"):
             continue
         m = _FM_RE.match(text)
         if not m:
-            report.errors.append(f"{p}: frontmatter fence not closed")
+            problem("frontmatter fence not closed")
             continue
         open_fence, fm_text, close_fence, body = m.groups()
         try:
             fm = yaml.safe_load(fm_text)
         except yaml.YAMLError as exc:
-            report.errors.append(f"{p}: yaml error: {exc.__class__.__name__}")
+            problem(f"yaml error: {exc.__class__.__name__}")
             continue
-        if not isinstance(fm, dict) or not is_source(
-                fm, p.relative_to(vault)):
+        if not isinstance(fm, dict) or not is_source(fm):
             continue
         lines = _HASH_LINE_RE.findall(fm_text)
         if not lines:
-            report.missing_hash.append(str(p))
+            if "content_hash" in fm:
+                report.errors.append(
+                    f"{p}: content_hash is not on a plain `content_hash:` line")
+            else:
+                report.missing_hash.append(str(p))
             continue
         if len(lines) > 1:
             report.errors.append(f"{p}: {len(lines)} content_hash lines")
@@ -131,7 +150,7 @@ def migrate(vault: Path, *, apply: bool = False) -> Report:
         marker = _source_hash.marker_path(vault)
         marker.parent.mkdir(parents=True, exist_ok=True)
         marker.write_text(yaml.safe_dump({
-            "version": 1,
+            "version": _source_hash.HASH_VERSION,
             "migrated_at": _clock.now_iso(),
             "changed": len(report.would_change),
         }, sort_keys=True), encoding="utf-8")
@@ -150,6 +169,8 @@ def main(argv: list[str] | None = None) -> int:
     print(json.dumps(summary, ensure_ascii=False))
     for e in report.errors:
         print("ERROR", e, file=sys.stderr)
+    for w in report.warnings:
+        print("WARN ", w, file=sys.stderr)
     return 1 if report.errors else 0
 
 

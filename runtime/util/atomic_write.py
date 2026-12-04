@@ -6,6 +6,8 @@
 - the temp file is unique per call and never outlives it
 - a file with more than one hard link is refused (Linked), since a new
   inode would split the links
+- a file the owner cannot write is refused (ReadOnly): replacing it through
+  the directory would bypass the user's chmod
 - not kept: owner/group, ACLs and extended attributes (new inode)
 - `expect` (a stat taken before the caller read the file) guards against a
   concurrent save: if the target's mtime or size moved, Changed is raised and
@@ -14,6 +16,7 @@
 from __future__ import annotations
 
 import os
+import stat
 import tempfile
 from pathlib import Path
 
@@ -26,12 +29,20 @@ class Linked(Exception):
     """The file has more than one hard link."""
 
 
+class ReadOnly(Exception):
+    """The owner has no write permission on the file."""
+
+
 def replace_text(path: Path, text: str, expect: os.stat_result) -> None:
     target = path.resolve()
     if expect.st_nlink > 1:
         raise Linked(str(target))
-    fd, name = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.",
-                                suffix=".atelier.tmp")
+    if not expect.st_mode & stat.S_IWUSR:
+        raise ReadOnly(str(target))
+    # short fixed prefix: the temp name must not grow with the target's name
+    # (a near-limit file name would hit ENAMETOOLONG)
+    fd, name = tempfile.mkstemp(dir=target.parent, prefix=".atelier-",
+                                suffix=".tmp")
     tmp = Path(name)
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:

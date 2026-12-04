@@ -398,7 +398,8 @@ def test_migration_survives_unreadable_paths(tmp_path):
     from runtime.util import source_hash as _sh
     v = tmp_path / "v"
     _put(v, "raw/a.md", "---\ncontent_hash: old\nkind: source\n---\na\n")
-    (v / "raw" / "broken.md").symlink_to(v / "raw" / "nowhere.md")
+    (v / "workshop").mkdir()
+    (v / "workshop" / "broken.md").symlink_to(v / "workshop" / "nowhere.md")
     (v / "raw" / "dir.md").mkdir()
     report = _mig.migrate(v, apply=True)
     assert report.errors == [] and len(report.warnings) == 2
@@ -498,3 +499,78 @@ def test_temp_files_are_unique_per_write(atelier_env, monkeypatch):
     monkeypatch.setattr(_atomic.tempfile, "mkstemp", spy)
     _prep.prepare_commit(paths=[str(a), str(b), str(a)])
     assert len(names) == len(set(names)) == 2
+
+
+# ── round 6 ───────────────────────────────────────────────────────────────
+
+
+def test_near_limit_file_name_is_still_written(atelier_env):
+    vault = atelier_env["wiki"]
+    name = "a" * 240 + ".md"   # valid (243 < 255), but name + 22 is not
+    p = _put(vault, f"raw/{name}", "---\nkind: source\nword_count: 9\n---\nx\n")
+    out = _prep.prepare_commit(paths=[str(p)])
+    assert out["skipped"] == [] and _fm(p)["word_count"] == 1
+
+
+def test_unreadable_source_in_content_root_blocks_the_marker(tmp_path):
+    import os
+
+    from runtime.util import source_hash as _sh
+    v = tmp_path / "v"
+    p = _put(v, "raw/x.md", "---\ncontent_hash: old\nkind: source\n---\nx\n")
+    os.chmod(p, 0)
+    try:
+        report = _mig.migrate(v, apply=True)
+    finally:
+        os.chmod(p, 0o644)
+    assert any("unreadable" in e for e in report.errors)
+    assert not _sh.migrated(v)
+
+
+def test_migration_scope_follows_the_resolved_path(tmp_path):
+    v = tmp_path / "v"
+    tpl = _put(v, "templates/source.md",
+               "---\ncontent_hash: old\nkind: source\n---\nt\n")
+    before = tpl.read_bytes()
+    (v / "raw").mkdir()
+    (v / "raw" / "tpl.md").symlink_to(tpl)
+    report = _mig.migrate(v, apply=True)
+    assert tpl.read_bytes() == before and report.would_change == []
+
+
+def test_broken_outside_link_is_only_a_warning(tmp_path):
+    from runtime.util import source_hash as _sh
+    v = tmp_path / "v"
+    other = _put(tmp_path, "other/notes.md",
+                 "---\nkind: source\ncontent_hash: a\ncontent_hash: b\n---\nx\n")
+    (v / "raw").mkdir(parents=True)
+    (v / "raw" / "ext.md").symlink_to(other)
+    report = _mig.migrate(v, apply=True)
+    assert report.errors == [] and _sh.migrated(v)
+
+
+def test_bad_config_does_not_stop_the_migration_halfway(tmp_path, monkeypatch):
+    from runtime.util import clock as _clk
+    from runtime.util import source_hash as _sh
+
+    def broken():
+        raise ValueError("placeholder in config")
+
+    monkeypatch.setattr(_clk, "_configured_tz", broken)
+    v = tmp_path / "v"
+    _put(v, "raw/a.md", "---\ncontent_hash: old\nkind: source\n---\na\n")
+    report = _mig.migrate(v, apply=True)
+    assert report.errors == [] and _sh.migrated(v)
+
+
+def test_read_only_file_is_skipped_not_replaced(atelier_env):
+    import os
+    vault = atelier_env["wiki"]
+    p = _put(vault, "raw/ro.md", "---\nkind: source\nword_count: 9\n---\nx\n")
+    os.chmod(p, 0o444)
+    try:
+        out = _prep.prepare_commit(paths=[str(p)])
+        assert _fm(p)["word_count"] == 9
+        assert out["skipped"][0]["reason"] == "file is read-only"
+    finally:
+        os.chmod(p, 0o644)

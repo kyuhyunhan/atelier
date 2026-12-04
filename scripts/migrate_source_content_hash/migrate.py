@@ -42,6 +42,7 @@ import json
 import re
 import sys
 from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 
 import yaml
@@ -110,18 +111,41 @@ def _verify(old: str, new: str, want: str) -> str | None:
     return None
 
 
+def _marker_time() -> str:
+    # taken before any write: a config problem must not stop the run halfway
+    try:
+        return _clock.now_iso()
+    except (ValueError, OSError):
+        return datetime.now(UTC).isoformat(timespec="seconds")
+
+
 def migrate(vault: Path, *, apply: bool = False) -> Report:
     report = Report(applied=apply)
+    stamp_time = _marker_time()
+    root = vault.resolve()
     for p in _files(vault):
         report.scanned += 1
+        # scope by the RESOLVED path, exactly as prepare does
+        try:
+            rel = p.resolve().relative_to(root)
+        except ValueError:
+            # prepare never writes there either: a warning, never a blocker
+            report.warnings.append(f"{p}: symlink to a file outside the vault")
+            continue
+        managed = in_content_root(rel)
+        if p.is_dir():
+            report.warnings.append(f"{p}: a directory, not a file")
+            continue
         try:
             before = p.stat()
             raw = p.read_bytes()
-        except OSError as exc:      # broken symlink, directory, permissions
-            report.warnings.append(
+        except OSError as exc:      # broken symlink, permissions, cloud stub
+            # inside the content root it may be a source that would keep a
+            # stale hash: block the marker
+            (report.errors if managed else report.warnings).append(
                 f"{p}: unreadable: {exc.__class__.__name__}")
             continue
-        looks_source = in_content_root(p.relative_to(vault)) and bool(
+        looks_source = managed and bool(
             _KIND_SOURCE_RE.search(_frontmatter_bytes(raw)))
 
         def problem(msg: str, path: Path = p, src: bool = looks_source) -> None:
@@ -144,8 +168,7 @@ def migrate(vault: Path, *, apply: bool = False) -> Report:
         except yaml.YAMLError as exc:
             problem(f"yaml error: {exc.__class__.__name__}")
             continue
-        if not isinstance(fm, dict) or not is_source(fm) \
-                or not in_content_root(p.relative_to(vault)):
+        if not isinstance(fm, dict) or not is_source(fm) or not managed:
             continue
         lines = _HASH_LINE_RE.findall(fm_text)
         if not lines:
@@ -167,17 +190,11 @@ def migrate(vault: Path, *, apply: bool = False) -> Report:
         if problem:
             report.errors.append(f"{p}: {problem}")
             continue
-        try:
-            p.resolve().relative_to(vault.resolve())
-        except ValueError:
-            # prepare never writes there either, so this cannot cause a
-            # false edit: a warning, not a marker blocker
-            report.warnings.append(f"{p}: symlink to a file outside the vault")
-            continue
         if apply:
             try:
                 _atomic.replace_text(p, new_text, before)
-            except (_atomic.Changed, _atomic.Linked, OSError) as exc:
+            except (_atomic.Changed, _atomic.Linked, _atomic.ReadOnly,
+                    OSError) as exc:
                 report.errors.append(
                     f"{p}: not written: {exc.__class__.__name__}")
                 continue
@@ -187,7 +204,7 @@ def migrate(vault: Path, *, apply: bool = False) -> Report:
         marker.parent.mkdir(parents=True, exist_ok=True)
         marker.write_text(yaml.safe_dump({
             "version": _source_hash.HASH_VERSION,
-            "migrated_at": _clock.now_iso(),
+            "migrated_at": stamp_time,
             "changed": len(report.would_change),
         }, sort_keys=True), encoding="utf-8")
         report.marker = str(marker)

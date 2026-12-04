@@ -19,6 +19,10 @@ only inside the content root (structure.yaml `roots`, the same scope as
 `scan_all`), so a template or scratch copy elsewhere never gets a hash that
 new notes could inherit.
 
+Writers that change a body and re-derive its hash in the same write (e.g.
+claims_io.refresh_operational_source_body, which records `revised_at`) own
+that history; prepare stamps only edits it can see as a hash mismatch.
+
 Known limit: the migration marker travels with the vault, but the hash rule
 lives in each machine's engine. An older engine that writes another hash
 convention after the marker exists makes its sources look edited. Upgrade
@@ -290,6 +294,8 @@ def _atomic_write(path: Path, text: str, expect: os.stat_result) -> None:
         raise _Skip("file changed while prepare was running") from exc
     except _atomic.Linked as exc:
         raise _Skip("file has more than one hard link") from exc
+    except _atomic.ReadOnly as exc:
+        raise _Skip("file is read-only") from exc
     except OSError as exc:
         raise _Skip(f"write failed: {exc.__class__.__name__}") from exc
 

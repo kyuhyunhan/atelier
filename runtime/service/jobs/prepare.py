@@ -309,9 +309,6 @@ def _plan(path: Path, text: str, migrated: bool, managed: bool = True,
     return changed, open_fence + new_fm + close_fence + body
 
 
-_HISTORY_DEPTH = 50
-
-
 def _hash_in_history(vault: Path, rel: Path, stored: str) -> bool | None:
     """Was `stored` ever the body hash of a committed version of this file?
 
@@ -319,23 +316,46 @@ def _hash_in_history(vault: Path, rel: Path, stored: str) -> bool | None:
     ever had that body (a new file, a copy of another note, a hash from
     another writer) — a baseline. None: no git history to ask (not a repo,
     git missing): the caller keeps the plain mismatch rule.
+
+    The whole history of the file is searched, across renames (`--follow`),
+    with each commit's own repo-root path, so a vault that is a subfolder of
+    its repository works too. All versions are read in one `cat-file` call.
     """
     import subprocess
-    git = ["git", "-C", str(vault)]
+    # quotepath off: non-ASCII paths come back raw, not octal-escaped
+    git = ["git", "-C", str(vault), "-c", "core.quotepath=off"]
     try:
         log = subprocess.run(
-            [*git, "log", f"-n{_HISTORY_DEPTH}", "--format=%H", "--",
-             rel.as_posix()],
-            capture_output=True, text=True, timeout=10, check=True).stdout
+            [*git, "log", "--follow", "--format=%x00%H", "--name-only",
+             "--", rel.as_posix()],
+            capture_output=True, timeout=30, check=True).stdout
     except (OSError, subprocess.SubprocessError):
         return None
-    for sha in log.split():
+    specs: list[bytes] = []
+    for record in log.split(b"\x00")[1:]:
+        lines = [ln for ln in record.split(b"\n") if ln.strip()]
+        if len(lines) >= 2:                 # merges list no path: skipped
+            specs.append(lines[0] + b":" + lines[-1])
+    if not specs:
+        return False
+    try:
+        out = subprocess.run(
+            [*git, "cat-file", "--batch"], input=b"\n".join(specs) + b"\n",
+            capture_output=True, timeout=60, check=True).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    pos = 0
+    while pos < len(out):
+        nl = out.index(b"\n", pos)
+        header = out[pos:nl].split()
+        pos = nl + 1
+        if len(header) != 3:                # "<spec> missing"
+            continue
+        size = int(header[2])
+        blob, pos = out[pos:pos + size], pos + size + 1
         try:
-            old = subprocess.run(
-                [*git, "show", f"{sha}:{rel.as_posix()}"],
-                capture_output=True, timeout=10, check=True).stdout
-            m = _FM_RE.match(old.decode("utf-8"))
-        except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
+            m = _FM_RE.match(blob.decode("utf-8"))
+        except UnicodeDecodeError:
             continue
         if m and body_hash(m.group(4)) == stored:
             return True

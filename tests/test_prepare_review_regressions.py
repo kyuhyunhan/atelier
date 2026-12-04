@@ -779,3 +779,66 @@ def test_uncommitted_edit_is_an_edit(git_vault):
                  encoding="utf-8")
     _prep.prepare_commit(paths=[str(p)])
     assert len(_fm(p)["edited_at"]) == 1
+
+
+# ── round 12 ──────────────────────────────────────────────────────────────
+
+
+def test_edit_older_than_many_autosync_commits_is_found(git_vault):
+    p = _put(git_vault, "raw/personal/long.md",
+             f"---\ncontent_hash: {body_hash('v0')}\nkind: source\n"
+             "word_count: 1\n---\nv0\n")
+    _commit(git_vault, "v0")
+    for i in range(1, 61):                  # 60 autosync commits
+        p.write_text(p.read_text(encoding="utf-8").replace(
+            f"v{i - 1}\n", f"v{i}\n"), encoding="utf-8")
+        _commit(git_vault, f"autosync {i}")
+    _prep.prepare_commit(paths=[str(p)])
+    assert len(_fm(p)["edited_at"]) == 1
+
+
+def test_edit_made_with_a_rename_is_found(git_vault):
+    a = _put(git_vault, "raw/personal/a.md",
+             f"---\ncontent_hash: {body_hash('orig')}\nkind: source\n"
+             "word_count: 1\n---\norig\n")
+    _commit(git_vault)
+    b = git_vault / "raw" / "personal" / "b.md"
+    b.write_text(a.read_text(encoding="utf-8").replace("orig\n",
+                                                       "orig, edited\n"),
+                 encoding="utf-8")
+    a.unlink()
+    _commit(git_vault, "rename + edit")
+    _prep.prepare_commit(paths=[str(b)])
+    assert len(_fm(b)["edited_at"]) == 1
+
+
+def test_vault_in_a_repo_subfolder(atelier_env, tmp_path):
+    from runtime.service.jobs import prepare as _p
+    repo = tmp_path / "repo"
+    vault = repo / "vault"
+    vault.mkdir(parents=True)
+    _git(repo, "init", "-q")
+    _git(repo, "config", "user.email", "t@example.invalid")
+    _git(repo, "config", "user.name", "t")
+    p = _put(vault, "raw/personal/a.md",
+             f"---\ncontent_hash: {body_hash('x')}\nkind: source\n---\nx\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "x")
+    p.write_text(p.read_text(encoding="utf-8").replace("x\n", "y\n"),
+                 encoding="utf-8")
+    _git(repo, "commit", "-qam", "y")
+    rel = Path("raw/personal/a.md")
+    assert _p._hash_in_history(vault, rel, body_hash("x")) is True
+    assert _p._hash_in_history(vault, rel, raw_body_hash("nope")) is False
+
+
+def test_edit_to_a_korean_named_file_is_found(git_vault):
+    p = _put(git_vault, "raw/operational/가상-한글-파일명-메모.md",
+             f"---\ncontent_hash: {body_hash('처음')}\nkind: source\n"
+             "word_count: 1\n---\n처음\n")
+    _commit(git_vault)
+    p.write_text(p.read_text(encoding="utf-8").replace("처음\n", "고침\n"),
+                 encoding="utf-8")
+    _commit(git_vault, "autosync")
+    _prep.prepare_commit(paths=[str(p)])
+    assert len(_fm(p)["edited_at"]) == 1

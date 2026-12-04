@@ -938,3 +938,77 @@ def test_git_failure_in_a_repo_falls_back_to_the_plain_rule(git_vault,
 
     monkeypatch.setattr(_sp, "run", flaky)
     assert _p._hash_in_history(git_vault, Path("raw/x.md"), "sha256:x") is None
+
+
+# ── round 15 ──────────────────────────────────────────────────────────────
+
+
+def _src_text(body: str) -> str:
+    return (f"---\ncontent_hash: {body_hash(body)}\nkind: source\n"
+            f"word_count: 1\n---\n{body}")
+
+
+def test_staged_rename_with_an_edit_is_an_edit(git_vault):
+    old = _put(git_vault, "raw/personal/a.md", _src_text("body one\n"))
+    _commit(git_vault)
+    new = git_vault / "raw" / "personal" / "b.md"
+    new.write_text(old.read_text(encoding="utf-8").replace("body one",
+                                                           "body two"),
+                   encoding="utf-8")
+    old.unlink()
+    _git(git_vault, "add", "-A")              # staged, as a hook would see
+    _prep.prepare_commit(paths=[str(new)])
+    assert len(_fm(new)["edited_at"]) == 1
+
+
+def test_uncommitted_rename_in_a_subfolder_vault(tmp_path):
+    from runtime.service.jobs import prepare as _p
+    repo = tmp_path / "repo"
+    vault = repo / "vault"
+    vault.mkdir(parents=True)
+    _git(repo, "init", "-q")
+    _git(repo, "config", "user.email", "t@example.invalid")
+    _git(repo, "config", "user.name", "t")
+    old = _put(vault, "n/a.md", _src_text("one\n"))
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "a")
+    (vault / "n" / "b.md").write_text(old.read_text(encoding="utf-8"),
+                                      encoding="utf-8")
+    old.unlink()
+    assert _p._hash_in_history(vault, Path("n/b.md"),
+                               body_hash("one\n")) is True
+
+
+def test_body_that_only_exists_in_a_merge_commit_is_read(git_vault):
+    from runtime.service.jobs import prepare as _p
+    p = _put(git_vault, "raw/personal/m.md", _src_text("l1\n"))
+    _commit(git_vault, "base")
+    _git(git_vault, "checkout", "-qb", "side")
+    p.write_text(_src_text("l1 side\n"), encoding="utf-8")
+    _commit(git_vault, "side")
+    _git(git_vault, "checkout", "-q", "-")
+    p.write_text(_src_text("l1 main\n"), encoding="utf-8")
+    _commit(git_vault, "main")
+    import subprocess
+    subprocess.run(["git", "-C", str(git_vault), "merge", "-q", "side"],
+                   capture_output=True)       # conflicts; resolve by hand
+    p.write_text(_src_text("l1 merged\n"), encoding="utf-8")
+    _commit(git_vault, "merge")
+    assert _p._hash_in_history(git_vault, Path("raw/personal/m.md"),
+                               body_hash("l1 merged\n")) is True
+
+
+def test_ignored_source_uses_the_plain_rule(git_vault):
+    _put(git_vault, ".gitignore", "raw/private/\n")
+    _commit(git_vault, "ignore")
+    p = _put(git_vault, "raw/private/x.md", _src_text("secret v1\n"))
+    p.write_text(p.read_text(encoding="utf-8").replace("v1", "v2"),
+                 encoding="utf-8")
+    _prep.prepare_commit(paths=[str(p)])
+    assert len(_fm(p)["edited_at"]) == 1
+
+
+def test_source_kind_comes_from_the_schema_data():
+    from runtime.service.jobs import prepare as _p
+    assert _p._source_kind() == "source"
+    assert _p.is_source({"kind": "source"}) and not _p.is_source({"kind": "claim"})

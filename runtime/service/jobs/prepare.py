@@ -43,8 +43,16 @@ the version before the edit is still in history. Without git the plain
 mismatch rule applies. History follows renames (committed, or still
 uncommitted: a work-tree deletion whose HEAD body had the stored hash) but
 never crosses a copy or an add, so a duplicated note is judged only by its
-own versions. Of two edits made before any commit, only the first is
-stamped (the second is rebaselined). A non-blank placeholder (e.g. youtube's
+own versions; merge commits are read too. A path git ignores falls back to
+the plain rule.
+
+Known limits of judging by history (each needs an unusual sequence):
+- of two edits made before any commit, only the first is stamped;
+- a copy made while its original is moved, both before a commit, can look
+  like a rename and be stamped;
+- a rename that git sees as delete + add (a big rewrite of a short note in
+  one commit) starts a new history, so that edit is a baseline;
+- a source inside a nested repository or submodule uses the plain rule. A non-blank placeholder (e.g. youtube's
 "(no captions available)") is real content, so replacing it is an edit.
 An existing `edited_at` that is not a block list is never rewritten: the file
 is skipped instead.
@@ -118,9 +126,18 @@ def _detect_assets(body: str) -> list[str]:
 body_hash = _source_hash.source_body_hash
 
 
+def _source_kind() -> str:
+    """The class value of a Source node, read from the schema data
+    (graph.overlay.yaml `page_types.source.kind`), not hard-coded."""
+    from ...lint import validate_v4 as _schema
+    spec = (_schema._load_overlay("graph").get("page_types") or {}).get(
+        "source") or {}
+    return str(spec.get("kind") or "source")
+
+
 def is_source(fm: dict[str, Any]) -> bool:
     """A v7 Source node: the schema classes nodes by their `kind` field."""
-    return fm.get("kind") == "source"
+    return fm.get("kind") == _source_kind()
 
 
 def in_content_root(rel: Path | None) -> bool:
@@ -335,8 +352,10 @@ def _hash_in_history(vault: Path, rel: Path, stored: str) -> bool | None:
     try:
         # -z: raw NUL-terminated paths; :(literal): no glob matching;
         # --name-status: tells a rename (R) from a copy (C) or an add (A)
-        log = run("log", "-z", "--follow", "--format=%x01%H", "--name-status",
-                  "--", f":(literal){rel.as_posix()}")
+        # -m: merge commits are listed (a resolved conflict's body exists
+        # only there); %P tells a merge from a plain commit
+        log = run("log", "-z", "--follow", "-m", "--format=%x01%H%x02%P",
+                  "--name-status", "--", f":(literal){rel.as_posix()}")
     except (OSError, subprocess.SubprocessError):
         try:                                 # only an unborn HEAD means
             run("rev-parse", "--is-inside-work-tree")   # "no version yet"
@@ -347,23 +366,42 @@ def _hash_in_history(vault: Path, rel: Path, stored: str) -> bool | None:
         except (OSError, subprocess.SubprocessError):
             return False
         return None
+    try:
+        prefix = run("rev-parse", "--show-prefix").strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    current = prefix + rel.as_posix().encode("utf-8")   # repo-root path
     specs: list[bytes] = []
     for record in log.split(b"\x01")[1:]:
-        sha, _, rest = record.partition(b"\x00")
+        head, _, rest = record.partition(b"\x00")
+        sha, _, parents = head.partition(b"\x02")
+        merge = len(parents.split()) > 1
         fields = rest.lstrip(b"\n").split(b"\x00")
-        if not sha or len(fields) < 2 or not fields[0]:
-            continue                          # a merge lists no status
+        if not sha:
+            continue
+        if len(fields) < 2 or not fields[0]:
+            specs.append(sha + b":" + current)   # no status: read in place
+            continue
         status = fields[0][:1]
         path = fields[2] if status in (b"R", b"C") and len(fields) > 2 \
             else fields[1]
         specs.append(sha + b":" + path)
-        if status in (b"A", b"C"):            # the file began here: never
-            break                             # read an original's history
+        if status in (b"A", b"C") and not merge:   # the file began here:
+            break                                  # never read an original
+        current = fields[1] if status == b"R" else path   # older name
     if not specs:
-        # no history under this path: maybe an uncommitted rename — a file
-        # deleted from the work tree whose HEAD body had the stored hash
+        try:                                  # git will never hold it:
+            run("check-ignore", "-q", "--", rel.as_posix())
+            return None                       # plain rule
+        except subprocess.CalledProcessError:
+            pass
+        except (OSError, subprocess.SubprocessError):
+            return None
+        # no history under this path: maybe an uncommitted (staged or not)
+        # rename — a file deleted since HEAD whose HEAD body had the hash
         try:
-            gone = run("ls-files", "--deleted", "-z").split(b"\x00")
+            gone = run("diff", "--name-only", "--no-renames",
+                       "--diff-filter=D", "-z", "HEAD").split(b"\x00")
         except (OSError, subprocess.SubprocessError):
             return None
         specs = [b"HEAD:" + g for g in gone if g.endswith(b".md")]

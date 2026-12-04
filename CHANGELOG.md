@@ -29,6 +29,10 @@ labelled local-time values `UTC`, and re-dumped frontmatter (dropping dict
    `<graph_root>/meta/source-content-hash.yaml`. To rehearse it, run
    `python -m scripts.shadow_prepare.run --vault <vault>` (works on a copy).
 
+After the marker, whether a hash mismatch is an edit is judged from the
+file's git history (renames followed, copies not). Known limits are listed in
+`runtime/service/jobs/prepare.py`; each needs an unusual sequence of steps.
+
 Until the marker exists, `prepare_commit` reports `edit_detection: false` and
 records no `edited_at` at all (hash mismatches are only rebaselined), so run
 the migration before you rely on edit history. A new vault runs it once too;

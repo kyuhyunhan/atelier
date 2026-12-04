@@ -52,7 +52,11 @@ Known limits of judging by history (each needs an unusual sequence):
   like a rename and be stamped;
 - a rename that git sees as delete + add (a big rewrite of a short note in
   one commit) starts a new history, so that edit is a baseline;
-- a source inside a nested repository or submodule uses the plain rule. A non-blank placeholder (e.g. youtube's
+- a source inside a nested repository or submodule uses the plain rule,
+  and so does a source in a folder git ignores (a new one there with a
+  foreign hash is stamped);
+- an uncommitted rename onto a name an older, deleted file once had reads
+  that file's history and is a baseline. A non-blank placeholder (e.g. youtube's
 "(no captions available)") is real content, so replacing it is an edit.
 An existing `edited_at` that is not a block list is never rewritten: the file
 is skipped instead.
@@ -78,6 +82,7 @@ never written (CLAUDE.md rule 7), only reported in `skipped`.
 """
 from __future__ import annotations
 
+import functools
 import os
 import re
 from pathlib import Path
@@ -126,6 +131,7 @@ def _detect_assets(body: str) -> list[str]:
 body_hash = _source_hash.source_body_hash
 
 
+@functools.lru_cache(maxsize=1)
 def _source_kind() -> str:
     """The class value of a Source node, read from the schema data
     (graph.overlay.yaml `page_types.source.kind`), not hard-coded."""
@@ -345,9 +351,13 @@ def _hash_in_history(vault: Path, rel: Path, stored: str) -> bool | None:
     import subprocess
     git = ["git", "-C", str(vault), "-c", "core.quotepath=off"]
 
+    # read-only lookups must not take .git/index.lock (a git client running
+    # at the same moment would fail)
+    env = {**os.environ, "GIT_OPTIONAL_LOCKS": "0"}
+
     def run(*args: str, data: bytes | None = None) -> bytes:
         return subprocess.run([*git, *args], input=data, capture_output=True,
-                              timeout=60, check=True).stdout
+                              timeout=60, check=True, env=env).stdout
 
     try:
         # -z: raw NUL-terminated paths; :(literal): no glob matching;
@@ -383,11 +393,13 @@ def _hash_in_history(vault: Path, rel: Path, stored: str) -> bool | None:
             specs.append(sha + b":" + current)   # no status: read in place
             continue
         status = fields[0][:1]
+        if status == b"C" and not merge:
+            break       # a copy: its first version IS the original's body
         path = fields[2] if status in (b"R", b"C") and len(fields) > 2 \
             else fields[1]
         specs.append(sha + b":" + path)
-        if status in (b"A", b"C") and not merge:   # the file began here:
-            break                                  # never read an original
+        if status == b"A" and not merge:   # the file began here
+            break
         current = fields[1] if status == b"R" else path   # older name
     if not specs:
         try:                                  # git will never hold it:

@@ -20,6 +20,7 @@ from ...structure import resolver as _structure
 from ...util import clock as _clock
 from ...util import config as _config
 from ...util import source_hash as _source_hash
+from . import prepare as _prepare
 
 _TEMPLATES = ("product", "raw", "note", "learning")
 
@@ -130,7 +131,7 @@ def new_doc(*, template: str, name: str,
             "domain": fields.get("domain", "personal"),
             "embedded_assets": [],
             "entry_id": _entry_id(created_at=created, discriminator=name),
-            "kind": "source",
+            "kind": _prepare._source_kind(),   # from the schema data
             "schema_version": 7,
             "sensitivity": fields.get("sensitivity", "private"),
             "title": fields.get("title", name),

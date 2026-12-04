@@ -12,8 +12,11 @@ labelled local-time values `UTC`, and re-dumped frontmatter (dropping dict
 
 - a `kind: source` gets `edited_at` only when its body really changed, judged
   by its body `content_hash` (see `schema/data/base.yaml`);
-- every frontmatter timestamp comes from one clock, driven by the new
-  `vault.timezone` config key (IANA name; unset = true UTC);
+- every labelled `{value, precision, timezone}` stamp written by prepare,
+  new_doc and youtube comes from one clock, driven by the new
+  `vault.timezone` config key (IANA name; unset = true UTC). Other writers'
+  plain timestamps (claims, captures, reviews) still use the machine zone
+  and move to this clock in a follow-up;
 - files are patched as text and every patch is verified before it is written;
 - explicit `paths` are required (`scan_all=True` for a full scan).
 

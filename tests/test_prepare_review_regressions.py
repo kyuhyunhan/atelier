@@ -1012,3 +1012,37 @@ def test_source_kind_comes_from_the_schema_data():
     from runtime.service.jobs import prepare as _p
     assert _p._source_kind() == "source"
     assert _p.is_source({"kind": "source"}) and not _p.is_source({"kind": "claim"})
+
+
+# ── round 16 ──────────────────────────────────────────────────────────────
+
+
+def test_unchanged_copy_committed_then_rewritten_is_a_baseline(git_vault):
+    body = "line one\nline two\nline three\n"
+    a = _put(git_vault, "raw/personal/x.md",
+             f"---\ncontent_hash: {body_hash(body)}\nkind: source\n"
+             f"word_count: 6\n---\n{body}")
+    _commit(git_vault, "original")
+    b = git_vault / "raw" / "personal" / "x 1.md"
+    b.write_text(a.read_text(encoding="utf-8"), encoding="utf-8")
+    _commit(git_vault, "autosync: unchanged duplicate")    # C100
+    b.write_text(a.read_text(encoding="utf-8").replace(
+        body, "a brand new note\n"), encoding="utf-8")
+    _prep.prepare_commit(paths=[str(b)])
+    assert "edited_at" not in _fm(b)
+
+
+def test_history_lookup_takes_no_index_lock(git_vault, monkeypatch):
+    import subprocess as _sp
+
+    from runtime.service.jobs import prepare as _p
+    seen: list[dict] = []
+    real = _sp.run
+
+    def spy(cmd, *a, **kw):
+        seen.append(kw.get("env") or {})
+        return real(cmd, *a, **kw)
+
+    monkeypatch.setattr(_sp, "run", spy)
+    _p._hash_in_history(git_vault, Path("raw/none.md"), "sha256:x")
+    assert seen and all(e.get("GIT_OPTIONAL_LOCKS") == "0" for e in seen)

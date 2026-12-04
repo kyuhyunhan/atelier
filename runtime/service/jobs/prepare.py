@@ -6,22 +6,27 @@ For each input file it may change only these top-level frontmatter keys:
 2. `word_count`      — recalculated from the body
 3. `embedded_assets` — re-detected from the body, unless the stored list holds
                        dicts (`{description, path}`), which are never rewritten
-4. `content_hash`    — `kind: source` only: `sha256(body.strip())`, the
-                       schema's "content address of the node body"
-5. `edited_at`       — `kind: source` only: one `clock.stamp()` entry is
-                       appended when the body really changed, i.e. the stored
+4. `content_hash`    — sources only: `sha256(body.strip())`, the schema's
+                       "content address of the node body"
+5. `edited_at`       — sources only: one `clock.stamp()` entry is appended
+                       when the body really changed, i.e. the stored
                        content_hash is a body hash that no longer matches
 
-A missing content_hash, or a legacy one (frontmatter-JSON hash, or the
-unstripped body hash), is a baseline: it is rewritten to the body hash with no
-edited_at. Other kinds (claims, entities) keep their own content_hash
-convention and never get edited_at here.
+A source is `kind: source`, or a doc with no `kind` under the content root
+(schema-4 personal docs). A missing content_hash, or a legacy one (frontmatter
+JSON, unstripped body, a youtube body without its title line), is a baseline:
+it is rewritten to the body hash with no edited_at. Other kinds (claims,
+entities) keep their own content_hash convention and never get edited_at here.
 
-Preservation: the file is patched as text. The body and every other key
-block keep their exact bytes; only the blocks above are replaced, or inserted
-at their sorted position. A second run is a no-op.
+Preservation: the file is patched as text. Top-level key positions come from
+the YAML parser, not a regex. The body, the fences, the line endings and every
+other key block keep their exact bytes; only the blocks above are replaced, or
+inserted at their sorted position. Before writing, the new frontmatter is
+parsed and must equal the old one plus exactly the planned changes; otherwise
+the file is not written and is reported in `skipped`. A second run is a no-op.
 
-Without `paths`, nothing runs unless `scan_all=True` is passed.
+`paths=None` runs nothing unless `scan_all=True`; `paths=[]` is a no-op.
+Relative paths resolve against the vault root.
 """
 from __future__ import annotations
 
@@ -44,13 +49,14 @@ def _vault_root() -> Path:
     return _config.vault_root()   # the ONE accessor (RFC 0001 §6 / #98)
 
 
-_FM_RE = re.compile(r"\A---\n(.*?\n)---\n(.*)\Z", re.DOTALL)
-_TOP_KEY_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*):", re.MULTILINE)
+_FM_RE = re.compile(
+    r"\A(---[ \t]*\r?\n)(.*?\r?\n)(---[ \t]*(?:\r?\n|\Z))(.*)\Z", re.DOTALL)
 _WORD_RX = re.compile(r"\w+", re.UNICODE)
 _ASSET_RX = re.compile(
     r"!\[[^\]]*\]\(([^)\s]+)\)"             # markdown image
     r"|<img[^>]+src=\"([^\"]+)\""             # html img
 )
+_ITEM_RE = re.compile(r"^([ \t]*)- ")
 
 
 def _word_count(body: str) -> int:
@@ -68,18 +74,39 @@ def _detect_assets(body: str) -> list[str]:
     return found
 
 
+def _sha(text: str) -> str:
+    return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
 def body_hash(body: str) -> str:
-    return "sha256:" + hashlib.sha256(body.strip().encode("utf-8")).hexdigest()
+    return _sha(body.strip())
+
+
+def _content_roots() -> set[str]:
+    return {str(_structure.content_root()).strip("/"),
+            str(_structure.legacy_content_root()).strip("/")}
+
+
+def is_source(fm: dict[str, Any], rel_path: Path | None) -> bool:
+    """`kind: source`, or no `kind` and the file sits under the content root."""
+    kind = fm.get("kind")
+    if kind is not None:
+        return kind == "source"
+    if rel_path is None or not rel_path.parts:
+        return False
+    return rel_path.parts[0] in _content_roots()
 
 
 def _legacy_hashes(fm: dict[str, Any], body: str) -> set[str]:
     """Hashes an older writer may have stored for this exact body."""
-    out = {"sha256:" + hashlib.sha256(body.encode("utf-8")).hexdigest()}
+    out = {_sha(body)}
+    # youtube before the body-hash fix: the transcript without `# title\n\n`
+    if body.startswith("# ") and "\n\n" in body:
+        rest = body.split("\n\n", 1)[1]
+        out |= {_sha(rest), _sha(rest.strip())}
     payload = {k: v for k, v in fm.items() if k != "content_hash"}
     try:
-        out.add("sha256:" + hashlib.sha256(json.dumps(
-            payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
-        ).hexdigest())
+        out.add(_sha(json.dumps(payload, sort_keys=True, ensure_ascii=False)))
     except (TypeError, ValueError):
         pass   # e.g. an unquoted timestamp loaded as datetime
     return out
@@ -88,19 +115,46 @@ def _legacy_hashes(fm: dict[str, Any], body: str) -> set[str]:
 # ── text-level frontmatter patching ───────────────────────────────────────
 
 
-def _split_blocks(fm_text: str) -> list[tuple[str | None, str]]:
-    """Ordered (key, exact text) blocks; a leading comment/blank run is
-    (None, text). Each block runs to the next top-level key."""
-    starts = [(m.start(), m.group(1)) for m in _TOP_KEY_RE.finditer(fm_text)]
-    blocks: list[tuple[str | None, str]] = []
-    if not starts:
-        return [(None, fm_text)] if fm_text else []
-    if starts[0][0] > 0:
-        blocks.append((None, fm_text[: starts[0][0]]))
-    for i, (pos, key) in enumerate(starts):
-        end = starts[i + 1][0] if i + 1 < len(starts) else len(fm_text)
-        blocks.append((key, fm_text[pos:end]))
+Blocks = list[tuple[str | None, str]]
+
+
+def _split_blocks(fm_text: str) -> Blocks | None:
+    """Ordered (key, exact text) blocks, with key lines taken from the YAML
+    parser. A leading comment/blank run is (None, text). None when the
+    frontmatter is not a plain block mapping."""
+    try:
+        node = yaml.compose(fm_text)
+    except yaml.YAMLError:
+        return None
+    if node is None:
+        return []
+    if not isinstance(node, yaml.MappingNode) or node.flow_style:
+        return None
+    starts: list[tuple[int, str]] = []
+    for key_node, _ in node.value:
+        if key_node.start_mark.column != 0 or not isinstance(
+                key_node, yaml.ScalarNode):
+            return None
+        starts.append((key_node.start_mark.line, str(key_node.value)))
+    lines = fm_text.splitlines(keepends=True)
+    blocks: Blocks = []
+    if starts and starts[0][0] > 0:
+        blocks.append((None, "".join(lines[: starts[0][0]])))
+    for i, (line, key) in enumerate(starts):
+        end = starts[i + 1][0] if i + 1 < len(starts) else len(lines)
+        blocks.append((key, "".join(lines[line:end])))
     return blocks
+
+
+def _own_and_tail(block: str) -> tuple[str, str]:
+    """Split a key block into its value lines and the trailing run of blank
+    or column-0 comment lines that only sit after it."""
+    lines = block.splitlines(keepends=True)
+    end = len(lines)
+    while end > 1 and (not lines[end - 1].strip()
+                       or lines[end - 1].startswith("#")):
+        end -= 1
+    return "".join(lines[:end]), "".join(lines[end:])
 
 
 def _dump_key(key: str, value: Any) -> str:
@@ -108,18 +162,7 @@ def _dump_key(key: str, value: Any) -> str:
                           width=1_000_000)
 
 
-def _own_and_tail(block: str) -> tuple[str, str]:
-    """Split a key block into its value lines and the trailing run of blank
-    or comment lines that only sit next to it."""
-    lines = block.splitlines(keepends=True)
-    end = 1
-    while end < len(lines) and lines[end][:1] in (" ", "\t", "-"):
-        end += 1
-    return "".join(lines[:end]), "".join(lines[end:])
-
-
-def _set_block(blocks: list[tuple[str | None, str]], key: str,
-               text: str) -> None:
+def _set_block(blocks: Blocks, key: str, text: str) -> None:
     for i, (k, t) in enumerate(blocks):
         if k == key:
             _, tail = _own_and_tail(t)
@@ -137,98 +180,126 @@ def _set_block(blocks: list[tuple[str | None, str]], key: str,
     blocks.append((key, text))
 
 
-def _append_stamp(blocks: list[tuple[str | None, str]], current: Any,
-                  stamp: dict[str, str]) -> None:
+def _append_stamp(blocks: Blocks, current: Any, stamp: dict[str, str]) -> None:
     item = yaml.safe_dump([stamp], sort_keys=False, allow_unicode=True,
                           width=1_000_000)
     for i, (k, t) in enumerate(blocks):
         if k != "edited_at":
             continue
-        first = t.partition("\n")[0]
-        if isinstance(current, list) and current and first.strip() == "edited_at:":
-            # block-style list: append after its last content line, keep the
-            # trailing comment/blank lines where they were
-            lines = t.splitlines(keepends=True)
-            last = max(j for j, ln in enumerate(lines)
-                       if ln.strip() and not ln.lstrip().startswith("#"))
-            blocks[i] = (k, "".join(lines[: last + 1]) + item
-                         + "".join(lines[last + 1:]))
+        own, tail = _own_and_tail(t)
+        own_lines = own.splitlines(keepends=True)
+        indent = next((m.group(1) for ln in own_lines[1:]
+                       if (m := _ITEM_RE.match(ln))), None)
+        if (isinstance(current, list) and current and indent is not None
+                and own_lines[0].strip() == "edited_at:"):
+            # block-style list: append at the existing item indentation
+            item_text = "".join(indent + ln
+                                for ln in item.splitlines(keepends=True))
+            if not own.endswith("\n"):
+                own += "\n"
+            blocks[i] = (k, own + item_text + tail)
         else:
             prior = current if isinstance(current, list) else []
-            blocks[i] = (k, _dump_key("edited_at", [*prior, stamp]))
+            blocks[i] = (k, _dump_key("edited_at", [*prior, stamp]) + tail)
         return
     _set_block(blocks, "edited_at", _dump_key("edited_at", [stamp]))
 
 
-def _plan(path: Path, text: str) -> tuple[list[str], str] | None:
-    """(changed keys, new text) — or None when the file is not a
-    frontmatter document this job can patch safely."""
+class _Skip(Exception):
+    """The file cannot be patched safely; the message says why."""
+
+
+def _plan(path: Path, rel: Path | None, text: str) -> tuple[list[str], str]:
+    """(changed keys, new text). Raises _Skip when the file must be left
+    alone."""
     m = _FM_RE.match(text)
     if not m:
-        return None
-    fm_text, body = m.group(1), m.group(2)
+        raise _Skip("no frontmatter")
+    open_fence, fm_raw, close_fence, body = m.groups()
+    crlf = "\r\n" in fm_raw
+    fm_text = fm_raw.replace("\r\n", "\n") if crlf else fm_raw
     try:
         fm = yaml.safe_load(fm_text)
-    except yaml.YAMLError:
-        return None
+    except yaml.YAMLError as exc:
+        raise _Skip(f"yaml error: {exc.__class__.__name__}") from exc
     if not isinstance(fm, dict):
-        return None
-
+        raise _Skip("frontmatter is not a mapping")
     blocks = _split_blocks(fm_text)
+    if blocks is None:
+        raise _Skip("frontmatter is not a plain block mapping")
+
+    expected = dict(fm)
     changed: list[str] = []
 
+    def put(key: str, value: Any) -> None:
+        _set_block(blocks, key, _dump_key(key, value))
+        expected[key] = value
+        changed.append(key)
+
     if str(fm.get("entry_id", "")).strip().upper() == "PENDING":
-        _set_block(blocks, "entry_id",
-                   _dump_key("entry_id", _content_id.entry_id_for(fm, path)))
-        changed.append("entry_id")
+        put("entry_id", _content_id.entry_id_for(fm, path))
 
     wc = _word_count(body)
     if fm.get("word_count") != wc:
-        _set_block(blocks, "word_count", _dump_key("word_count", wc))
-        changed.append("word_count")
+        put("word_count", wc)
 
     old_assets = fm.get("embedded_assets")
-    rewritable = old_assets is None or (
-        isinstance(old_assets, list)
-        and all(isinstance(a, str) for a in old_assets))
-    if rewritable:
+    if old_assets is None or (isinstance(old_assets, list) and all(
+            isinstance(a, str) for a in old_assets)):
         assets = _detect_assets(body)
         if old_assets != assets:
-            _set_block(blocks, "embedded_assets",
-                       _dump_key("embedded_assets", assets))
-            changed.append("embedded_assets")
+            put("embedded_assets", assets)
 
-    if fm.get("kind") == "source":
+    if is_source(fm, rel):
         new_hash = body_hash(body)
         stored = fm.get("content_hash")
         if stored != new_hash:
-            edited = (isinstance(stored, str) and stored
+            edited = (isinstance(stored, str) and bool(stored)
                       and stored not in _legacy_hashes(fm, body))
-            _set_block(blocks, "content_hash",
-                       _dump_key("content_hash", new_hash))
-            changed.append("content_hash")
+            put("content_hash", new_hash)
             if edited:
-                _append_stamp(blocks, fm.get("edited_at"), _clock.stamp())
+                stamp = _clock.stamp()
+                prior = fm.get("edited_at")
+                _append_stamp(blocks, prior, stamp)
+                expected["edited_at"] = [
+                    *(prior if isinstance(prior, list) else []), stamp]
                 changed.append("edited_at")
 
     if not changed:
         return [], text
     new_fm = "".join(t for _, t in blocks)
-    return changed, f"---\n{new_fm}---\n{body}"
+    try:
+        got = yaml.safe_load(new_fm)
+    except yaml.YAMLError as exc:
+        raise _Skip("patched frontmatter does not parse") from exc
+    if got != expected:
+        raise _Skip("patched frontmatter does not match the plan")
+    if crlf:
+        new_fm = new_fm.replace("\n", "\r\n")
+    return changed, open_fence + new_fm + close_fence + body
 
 
 def _atomic_write(path: Path, text: str) -> None:
     tmp = path.with_name(f".{path.name}.prepare.tmp")
-    tmp.write_text(text, encoding="utf-8")
+    with tmp.open("w", encoding="utf-8", newline="") as fh:
+        fh.write(text)
     os.replace(tmp, path)
+
+
+def _rel(path: Path, vault: Path) -> Path | None:
+    try:
+        return path.resolve().relative_to(vault.resolve())
+    except ValueError:
+        return None
 
 
 def prepare_commit(*, paths: list[str] | None = None, dry_run: bool = False,
                    scan_all: bool = False) -> dict[str, Any]:
     vault = _vault_root()
     targets: list[Path]
-    if paths:
-        targets = [Path(p) for p in paths]
+    if paths is not None:
+        targets = [p if p.is_absolute() else vault / p
+                   for p in (Path(x).expanduser() for x in paths)]
     elif scan_all:
         # canonical content root (provenance) from the resolver; legacy raw/
         # only for an un-renamed vault.
@@ -242,16 +313,19 @@ def prepare_commit(*, paths: list[str] | None = None, dry_run: bool = False,
             "over the whole content root.")
 
     modified: list[dict[str, Any]] = []
-    skipped: list[str] = []
+    skipped: list[dict[str, str]] = []
+    missing: list[str] = []
     for p in targets:
         if not p.exists():
+            missing.append(str(p))
             continue
-        text = p.read_text(encoding="utf-8")
-        plan = _plan(p, text)
-        if plan is None:
-            skipped.append(str(p))
+        with p.open(encoding="utf-8", newline="") as fh:
+            text = fh.read()
+        try:
+            keys, new_text = _plan(p, _rel(p, vault), text)
+        except _Skip as why:
+            skipped.append({"path": str(p), "reason": str(why)})
             continue
-        keys, new_text = plan
         if keys:
             modified.append({"path": str(p), "fields": keys})
             if not dry_run:
@@ -262,5 +336,6 @@ def prepare_commit(*, paths: list[str] | None = None, dry_run: bool = False,
         "scanned": len(targets),
         "modified": modified,
         "skipped": skipped,
+        "missing": missing,
         "dry_run": dry_run,
     }

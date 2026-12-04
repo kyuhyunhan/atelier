@@ -109,7 +109,7 @@ def test_no_configured_tz_writes_true_utc(atelier_env, monkeypatch):
 
 def test_append_keeps_existing_stamps_byte_identical(atelier_env, monkeypatch):
     _set(monkeypatch, "Europe/Berlin")
-    old = ("edited_at:\n- value: 2026-09-19T20:17:25+02:00\n"
+    old = ("edited_at:\n- value: 2026-04-04T10:00:00+02:00\n"
            "  precision: second\n  timezone: CEST\n")
     p = _src(atelier_env["wiki"], "app.md", body_hash("a\n"), "b\n", extra=old)
     before = p.read_text(encoding="utf-8")

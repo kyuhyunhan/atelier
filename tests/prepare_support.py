@@ -118,25 +118,25 @@ def _plain_source_fm(h: str, extra: str = "") -> str:
     return (
         "attributed_to: personal\n"
         "collected_at:\n"
-        "- note: 일괄 적재 (chat paste); 아주 긴 메모가 여기에 들어가서 YAML 출력 폭을 넘어가는 경우를\n"
+        "- note: 가상의 아주 긴 메모가 여기에 들어가서 YAML 출력 폭을 넘어가 줄이 접히는 경우를\n"
         "    재현합니다\n"
         "  precision: second\n"
         "  source: manual-batch-ingest\n"
         "  timezone: Europe/Berlin\n"
-        "  value: '2026-12-04T18:15:00+01:00'\n"
+        "  value: '2026-02-02T08:00:00+01:00'\n"
         f"content_hash: {h}\n"
         "created_at:\n"
         "- precision: day\n"
         "  timezone: Europe/Berlin\n"
-        "  value: '2026-11-05'\n"
+        "  value: '2026-02-01'\n"
         "domain: personal\n"
         f"{extra}"
         "embedded_assets: []\n"
-        "entry_id: 7bc39dd8-640a-5f4f-983d-cb8f05d6e984\n"
+        "entry_id: 0a0a0a0a-1b1b-5c2c-8d3d-4e4e4e4e4e4e\n"
         "kind: source\n"
         "schema_version: 7\n"
         "sensitivity: private\n"
-        "title: QT 아모스 2장\n"
+        "title: 가상 묵상 가\n"
         "word_count: 999\n"
     )
 
@@ -148,19 +148,19 @@ def _fm_json_source() -> str:
                         "value": "2024-03-01"}],
         "domain": "personal",
         "embedded_assets": [
-            {"description": "표지 사진", "path": "gorae-resources/cover.png"},
-            {"description": "second", "path": "gorae-resources/b.png"},
+            {"description": "가상 이미지 설명", "path": "assets/cover.png"},
+            {"description": "second", "path": "assets/b.png"},
         ],
         "entry_id": "11111111-2222-5333-8444-555555555555",
         "kind": "source",
         "schema_version": 7,
         "sensitivity": "private",
-        "title": "독서 노트",
+        "title": "가상 메모",
         "word_count": 3,
     }
     fm["content_hash"] = fm_json_hash(fm)
     text = yaml.safe_dump(fm, sort_keys=True, allow_unicode=True)
-    return _doc(text, "![표지](gorae-resources/cover.png)\n짧은 독서 노트 본문\n",
+    return _doc(text, "![그림](assets/cover.png)\n짧은 가상 본문\n",
                 blank=True)
 
 
@@ -169,7 +169,7 @@ def _claim() -> str:
         "agent_kind": "claude-code",
         "content_hash": "",
         "created_at": "2026-06-01T10:51:28+02:00",
-        "entry_id": "da742f56-de2e-5380-97d1-fa5e1deab07a",
+        "entry_id": "0c0c0c0c-1d1d-5e2e-8f3f-404040404040",
         "kind": "claim",
         "schema_version": 7,
         "sensitivity": "public",
@@ -196,12 +196,12 @@ def corpus() -> list[Case]:
         "sha256:" + "0" * 64,
         extra=(
             "edited_at:\n"
-            "- value: '2026-09-19T20:17:25+02:00'\n"
+            "- value: '2026-03-03T09:00:00+01:00'\n"
             "  precision: second\n"
             "  timezone: Europe/Berlin\n"
             "links:\n"
             "- rel: references\n"
-            "  to: c693e078-fdcf-5089-8b3c-c37185b7186d\n"
+            "  to: 0b0b0b0b-1c1c-5d2d-8e3e-4f4f4f4f4f4f\n"
             "provenance: personal\n"
         ),
     )
@@ -219,13 +219,13 @@ def corpus() -> list[Case]:
         "created_at:\n"
         "- precision: day\n"
         "  timezone: Europe/Berlin\n"
-        "  value: '2026-11-02'\n"
+        "  value: '2026-02-03'\n"
         "domain: personal\n"
         "entry_id: PENDING\n"
         "kind: source\n"
         "schema_version: 7\n"
         "sensitivity: private\n"
-        "title: QT 빌레몬서 1장\n"
+        "title: 가상 묵상 나\n"
     )
     unsorted = (
         "title: unsorted keys\n"
@@ -249,15 +249,15 @@ def corpus() -> list[Case]:
         "word_count: 0\n"
     )
     return [
-        Case("body_hash_no_blank", "amos-02-261105.md",
+        Case("body_hash_no_blank", "note-body-hash.md",
              _doc(body_ok, _BODY_PLAIN), "source", "body"),
         Case("body_hash_blank_line", "with-blank.md",
              _doc(body_ok, _BODY_PLAIN, blank=True), "source", "body"),
-        Case("fm_json_dict_assets", "shiokari-pass.md", _fm_json_source(),
+        Case("fm_json_dict_assets", "note-dict-assets.md", _fm_json_source(),
              "source", "fm_json"),
-        Case("raw_body_hash", "2024-01-01-talk-abc.md",
+        Case("raw_body_hash", "talk-raw-body.md",
              _doc(raw_body, _BODY_PLAIN + "\n"), "source", "raw_body"),
-        Case("unknown_hash_legacy_keys", "luke-01-260513.md",
+        Case("unknown_hash_legacy_keys", "note-legacy-keys.md",
              _doc(unknown, _BODY_PLAIN, blank=True), "source", "unknown"),
         Case("unquoted_timestamp_comment", "legacy-note.md",
              _doc(unquoted_ts, "one\n"), "source", "missing"),
@@ -267,5 +267,5 @@ def corpus() -> list[Case]:
              _doc(unsorted, _BODY_CODE), "source", "body"),
         Case("folded_scalar_empty_body", "empty.md", _doc(folded, ""),
              "source", "body"),
-        Case("claim_fm_json", "a-claim-da742f56.md", _claim(), "claim", "n/a"),
+        Case("claim_fm_json", "a-claim-0c0c0c0c.md", _claim(), "claim", "n/a"),
     ]

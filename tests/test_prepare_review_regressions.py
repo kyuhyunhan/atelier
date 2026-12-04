@@ -1,0 +1,173 @@
+"""Regression tests for the PR #121 review findings, one per finding."""
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+import yaml
+
+from runtime.service.jobs import prepare as _prep
+from runtime.util import clock as _clock
+from scripts.migrate_source_content_hash import migrate as _mig
+
+from .prepare_support import body_hash, key_blocks, raw_body_hash, split
+
+NOW = datetime(2026, 2, 2, 9, 0, 0, tzinfo=UTC)
+
+
+@pytest.fixture(autouse=True)
+def _berlin(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_clock, "_configured_tz", lambda: "Europe/Berlin")
+    monkeypatch.setattr(_clock, "_utcnow", lambda: NOW)
+
+
+def _put(vault: Path, rel: str, text: str) -> Path:
+    p = vault / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(text.encode("utf-8"))
+    return p
+
+
+def _fm(p: Path) -> dict:
+    return yaml.safe_load(split(p.read_text(encoding="utf-8"))[0])
+
+
+def test_append_to_indented_edited_at_list_stays_valid(atelier_env):
+    old = ("edited_at:\n  - value: '2026-01-01T00:00:00+01:00'\n"
+           "    precision: second\n    timezone: Europe/Berlin\n")
+    p = _put(atelier_env["wiki"], "raw/a.md",
+             f"---\n{old}content_hash: {body_hash('x')}\nkind: source\n"
+             "word_count: 1\n---\ny\n")
+    _prep.prepare_commit(paths=[str(p)])
+    fm = _fm(p)
+    assert [e["value"] for e in fm["edited_at"]] == [
+        "2026-01-01T00:00:00+01:00", "2026-02-02T10:00:00+01:00"]
+    assert key_blocks(split(p.read_text(encoding="utf-8"))[0])[
+        "edited_at"].startswith(old)
+
+
+@pytest.mark.parametrize("gap", ["# interior comment\n", "\n"])
+def test_rewriting_a_list_with_interior_gap_stays_valid(atelier_env, gap):
+    p = _put(atelier_env["wiki"], "raw/b.md",
+             "---\ncontent_hash: " + body_hash("no images") + "\n"
+             f"embedded_assets:\n- a.png\n{gap}- b.png\nkind: source\n"
+             "word_count: 2\n---\nno images\n")
+    _prep.prepare_commit(paths=[str(p)])
+    assert _fm(p)["embedded_assets"] == []
+
+
+def test_empty_paths_is_a_noop(atelier_env):
+    out = _prep.prepare_commit(paths=[])
+    assert out["modified"] == [] and out["scanned"] == 0
+
+
+def test_crlf_file_is_patched_and_keeps_crlf(atelier_env):
+    body = "one two\r\nthree\r\n"
+    text = ("---\r\ncontent_hash: " + body_hash(body) + "\r\nkind: source\r\n"
+            "word_count: 99\r\n---\r\n" + body)
+    p = _put(atelier_env["wiki"], "raw/crlf.md", text)
+    out = _prep.prepare_commit(paths=[str(p)])
+    data = p.read_bytes().decode("utf-8")
+    assert out["modified"] and not out["skipped"]
+    assert "word_count: 3\r\n" in data
+    assert data.endswith("---\r\n" + body)
+    assert "\n" not in data.replace("\r\n", "")
+
+
+def test_fence_with_trailing_spaces_and_eof_close(atelier_env):
+    p = _put(atelier_env["wiki"], "raw/fence.md",
+             "---  \nkind: source\nword_count: 5\n---")
+    _prep.prepare_commit(paths=[str(p)])
+    text = p.read_text(encoding="utf-8")
+    assert text.startswith("---  \n") and text.endswith("\n---")
+    assert "word_count: 0" in text
+
+
+def test_old_youtube_hash_is_a_silent_baseline(atelier_env):
+    transcript = "[00:01] hello world\n"
+    body = f"# A talk\n\n{transcript}"
+    p = _put(atelier_env["wiki"], "raw/knowledge/talk.md",
+             f"---\ncontent_hash: {raw_body_hash(transcript)}\nkind: source\n"
+             "word_count: 3\n---\n" + body)
+    _prep.prepare_commit(paths=[str(p)])
+    fm = _fm(p)
+    assert fm["content_hash"] == body_hash(body)
+    assert "edited_at" not in fm
+
+
+def test_kindless_doc_under_content_root_is_a_source(atelier_env):
+    vault = atelier_env["wiki"]
+    p = _put(vault, "raw/personal/diary/d.md",
+             "---\nschema_version: 4\ntitle: d\nword_count: 1\n---\nfirst\n")
+    _prep.prepare_commit(paths=[str(p)])
+    assert _fm(p)["content_hash"] == body_hash("first")
+    assert "edited_at" not in _fm(p)
+    text = p.read_text(encoding="utf-8").replace("first\n", "second draft\n")
+    p.write_text(text, encoding="utf-8")
+    _prep.prepare_commit(paths=[str(p)])
+    assert len(_fm(p)["edited_at"]) == 1
+
+
+def test_kindless_doc_outside_content_root_is_untouched(atelier_env):
+    p = _put(atelier_env["wiki"], "graph/x.md",
+             "---\ncontent_hash: keep\ntitle: x\nword_count: 1\n---\nbody\n")
+    _prep.prepare_commit(paths=[str(p)])
+    fm = _fm(p)
+    assert fm["content_hash"] == "keep" and "edited_at" not in fm
+
+
+def test_multiline_scalar_that_looks_like_a_key(atelier_env):
+    p = _put(atelier_env["wiki"], "raw/m.md",
+             '---\nkind: source\nsummary: "a long\nword_count: 99"\n'
+             "word_count: 1\n---\nalpha beta\n")
+    _prep.prepare_commit(paths=[str(p)])
+    fm = _fm(p)
+    assert fm["summary"] == "a long word_count: 99"
+    assert fm["word_count"] == 2
+
+
+def test_relative_paths_resolve_against_vault_and_missing_is_reported(
+        atelier_env, monkeypatch, tmp_path):
+    vault = atelier_env["wiki"]
+    p = _put(vault, "raw/rel.md", "---\nkind: source\nword_count: 9\n---\nx\n")
+    monkeypatch.chdir(tmp_path)   # cwd is NOT the vault
+    out = _prep.prepare_commit(paths=["raw/rel.md", "raw/nope.md"])
+    assert _fm(p)["word_count"] == 1
+    assert out["missing"] == [str(vault / "raw/nope.md")]
+
+
+def test_a_plan_that_would_not_round_trip_is_skipped_not_written(
+        atelier_env, monkeypatch):
+    p = _put(atelier_env["wiki"], "raw/guard.md",
+             "---\nkind: source\nword_count: 9\n---\nx\n")
+    before = p.read_bytes()
+    monkeypatch.setattr(_prep, "_dump_key",
+                        lambda key, value: f"{key}: [unclosed\n")
+    out = _prep.prepare_commit(paths=[str(p)])
+    assert p.read_bytes() == before
+    assert out["skipped"] and out["skipped"][0]["path"] == str(p)
+    assert out["modified"] == []
+
+
+def test_migration_handles_crlf_one_line(tmp_path):
+    body = "x\r\n"
+    text = ("---\r\ncontent_hash: old\r\nkind: source\r\ntitle: c\r\n---\r\n"
+            + body)
+    p = tmp_path / "v" / "raw" / "c.md"
+    p.parent.mkdir(parents=True)
+    p.write_bytes(text.encode("utf-8"))
+    report = _mig.migrate(tmp_path / "v", apply=True)
+    assert report.errors == []
+    assert p.read_bytes().decode("utf-8") == text.replace(
+        "content_hash: old", f"content_hash: {body_hash(body)}")
+
+
+def test_shadow_findings_key_on_page_slug(tmp_path):
+    from scripts.shadow_prepare import run as _shadow
+    p = tmp_path / "raw" / "bad.md"
+    p.parent.mkdir(parents=True)
+    p.write_text("---\nkind: source\n---\nno required fields\n",
+                 encoding="utf-8")
+    found = _shadow._findings(tmp_path, [Path("raw/bad.md")])
+    assert found and all(k.startswith("raw/bad.md|") for k in found)

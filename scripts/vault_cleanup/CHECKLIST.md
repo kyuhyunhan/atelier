@@ -83,7 +83,7 @@ For each hit, rewrite to call the matching atelier MCP tool. Examples:
 
 - `gorae youtube <url>` → `atelier_youtube(url="<url>")`
 - `gorae validate` → `atelier_validate()`
-- `gorae prepare --dry-run` → `atelier_prepare_commit(dry_run=true)`
+- `gorae prepare --dry-run` → `atelier_prepare_commit(scan_all=true, dry_run=true)`
 
 ## D) Replace `.git/hooks/pre-commit` (PR-11)
 

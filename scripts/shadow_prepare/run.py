@@ -12,7 +12,7 @@ temp dir, runs both steps there, and checks every file against its original:
 
 Exit code 0 only when every check passes. Prints a JSON summary.
 
-    python -m scripts.shadow_prepare.run --vault ~/Documents/gorae
+    python -m scripts.shadow_prepare.run --vault <path-to-vault>
 """
 from __future__ import annotations
 
@@ -43,8 +43,8 @@ def _snapshot(root: Path) -> dict[Path, str]:
 
 def _findings(root: Path, rels: list[Path]) -> Counter[str]:
     found = _validate.validate_paths([root / r for r in rels], vault_root=root)
-    return Counter(f"{f.path}|{f.message}" if hasattr(f, "message")
-                   else str(f) for f in found)
+    # page_slug is vault-relative, so before/after compare across temp roots
+    return Counter(f"{f.page_slug}|{f.rule_id}|{f.message}" for f in found)
 
 
 def _check_prepare_rules(rel: Path, before: str, after: str) -> list[str]:
@@ -118,12 +118,14 @@ def run(vault: Path) -> dict:
         # ── step 4: schema validation finds nothing new ──────────────────
         all_rels = sorted(original)
         orig_dir = Path(tempfile.mkdtemp(prefix="shadow-orig-"))
-        for tree in _TREES:
-            if (vault / tree).exists():
-                shutil.copytree(vault / tree, orig_dir / tree)
-        before_f = _findings(orig_dir, all_rels)
-        after_f = _findings(tmp, all_rels)
-        shutil.rmtree(orig_dir, ignore_errors=True)
+        try:
+            for tree in _TREES:
+                if (vault / tree).exists():
+                    shutil.copytree(vault / tree, orig_dir / tree)
+            before_f = _findings(orig_dir, all_rels)
+            after_f = _findings(tmp, all_rels)
+        finally:
+            shutil.rmtree(orig_dir, ignore_errors=True)
         new_findings = after_f - before_f
         violations += [f"new validation finding: {k}" for k in new_findings]
 

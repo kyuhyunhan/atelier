@@ -15,7 +15,8 @@ Safety properties:
   error, and that file is left untouched.
 - **Ambiguity is an error, not a guess.** Two `content_hash:` lines,
   unparseable YAML, or a frontmatter fence that doesn't close → reported.
-- **Sources only.** Claims and entities keep their own convention.
+- **Sources only** (prepare.is_source: `kind: source`, or no `kind` under
+  the content root). Claims and entities keep their own convention.
 - **No edited_at.** A hash fix is not an edit.
 - **Idempotent + reversible via git.** A second run changes nothing.
 
@@ -33,10 +34,9 @@ from pathlib import Path
 
 import yaml
 
-from runtime.service.jobs.prepare import body_hash
+from runtime.service.jobs.prepare import _FM_RE, body_hash, is_source
 
-_FM_RE = re.compile(r"\A---\n(.*?\n)---\n(.*)\Z", re.DOTALL)
-_HASH_LINE_RE = re.compile(r"^content_hash:[^\n]*$", re.MULTILINE)
+_HASH_LINE_RE = re.compile(r"^content_hash:[^\r\n]*(?=\r?\n|\Z)", re.MULTILINE)
 _SKIP_DIRS = {".git", "node_modules", ".obsidian"}
 
 
@@ -61,12 +61,13 @@ def _verify(old: str, new: str, want: str) -> str | None:
         return "line count changed"
     diff = [(a, b) for a, b in zip(lo, ln, strict=True) if a != b]
     if len(diff) != 1 or not diff[0][0].startswith("content_hash:") \
-            or diff[0][1] != f"content_hash: {want}":
+            or diff[0][1].rstrip("\r") != f"content_hash: {want}":
         return f"unexpected diff: {diff!r}"
     mo, mn = _FM_RE.match(old), _FM_RE.match(new)
-    if not mo or not mn or mo.group(2) != mn.group(2):
-        return "body changed"
-    fo, fn = yaml.safe_load(mo.group(1)), yaml.safe_load(mn.group(1))
+    if not mo or not mn or mo.group(4) != mn.group(4) \
+            or mo.group(1) != mn.group(1) or mo.group(3) != mn.group(3):
+        return "body or fence changed"
+    fo, fn = yaml.safe_load(mo.group(2)), yaml.safe_load(mn.group(2))
     if fn.get("content_hash") != want:
         return "hash did not land"
     fo.pop("content_hash", None)
@@ -80,20 +81,22 @@ def migrate(vault: Path, *, apply: bool = False) -> Report:
     report = Report(applied=apply)
     for p in _files(vault):
         report.scanned += 1
-        text = p.read_text(encoding="utf-8")
+        with p.open(encoding="utf-8", newline="") as fh:
+            text = fh.read()
         if not text.startswith("---"):
             continue
         m = _FM_RE.match(text)
         if not m:
             report.errors.append(f"{p}: frontmatter fence not closed")
             continue
-        fm_text, body = m.group(1), m.group(2)
+        open_fence, fm_text, close_fence, body = m.groups()
         try:
             fm = yaml.safe_load(fm_text)
         except yaml.YAMLError as exc:
             report.errors.append(f"{p}: yaml error: {exc.__class__.__name__}")
             continue
-        if not isinstance(fm, dict) or fm.get("kind") != "source":
+        if not isinstance(fm, dict) or not is_source(
+                fm, p.relative_to(vault)):
             continue
         lines = _HASH_LINE_RE.findall(fm_text)
         if not lines:
@@ -106,7 +109,7 @@ def migrate(vault: Path, *, apply: bool = False) -> Report:
         if fm.get("content_hash") == want:
             continue
         new_fm = _HASH_LINE_RE.sub(f"content_hash: {want}", fm_text, count=1)
-        new_text = f"---\n{new_fm}---\n{body}"
+        new_text = open_fence + new_fm + close_fence + body
         problem = _verify(text, new_text, want)
         if problem:
             report.errors.append(f"{p}: {problem}")
@@ -114,7 +117,8 @@ def migrate(vault: Path, *, apply: bool = False) -> Report:
         report.would_change.append(str(p))
         if apply:
             tmp = p.with_name(f".{p.name}.migrate.tmp")
-            tmp.write_text(new_text, encoding="utf-8")
+            with tmp.open("w", encoding="utf-8", newline="") as fh:
+                fh.write(new_text)
             os.replace(tmp, p)
     return report
 

@@ -653,3 +653,27 @@ def test_shadow_link_to_a_non_markdown_target_is_not_a_false_error(tmp_path):
     assert _mig.migrate(v).errors == []          # the real verdict
     result = _shadow.run(v)
     assert result["violations"] == [] and result["migration"]["marker"]
+
+
+# ── round 9 ───────────────────────────────────────────────────────────────
+
+
+def test_filling_a_blank_scaffold_is_authoring_not_an_edit(atelier_env):
+    from runtime.service.jobs import new_doc as _nd
+    vault = atelier_env["wiki"]
+    mark_migrated(vault)
+    p = Path(_nd.new_doc(template="raw", name="scaffold",
+                         fields={"title": "t"})["path"])
+    p.write_text(p.read_text(encoding="utf-8")
+                 + "First real paragraph written by the author.\n",
+                 encoding="utf-8")
+    _prep.prepare_commit(paths=[str(p)])
+    fm = _fm(p)
+    assert "edited_at" not in fm
+    assert fm["content_hash"] == body_hash(
+        "First real paragraph written by the author.\n")
+    # the next change to that body IS an edit
+    p.write_text(p.read_text(encoding="utf-8").replace("First", "Revised"),
+                 encoding="utf-8")
+    _prep.prepare_commit(paths=[str(p)])
+    assert len(_fm(p)["edited_at"]) == 1

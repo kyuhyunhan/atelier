@@ -29,6 +29,11 @@ def source_body_hash(body: str) -> str:
     return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+# The hash of a blank body: a scaffold with nothing written yet. Its first
+# fill is authoring, not an edit (prepare takes it as a baseline).
+EMPTY_BODY_HASH = source_body_hash("")
+
+
 def marker_path(vault: Path) -> Path:
     from ..structure import resolver as _structure
     return vault / _structure.graph_root() / "meta" / MARKER_NAME

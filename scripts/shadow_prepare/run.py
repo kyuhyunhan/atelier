@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -35,13 +36,31 @@ from tests.prepare_support import check_preserved, key_blocks, split
 _ALLOWED = {"word_count", "embedded_assets", "entry_id", "content_hash",
             "edited_at"}
 
+def _relink(target: Path, vault: Path, dst: Path) -> Path:
+    """An absolute link into the vault must point into the copy; anything
+    else (relative, or out of the vault) is kept as is."""
+    if target.is_absolute():
+        for root in (vault, vault.resolve()):
+            try:
+                return dst / target.relative_to(root)
+            except ValueError:
+                continue
+    return target
+
+
 def _copy_markdown(vault: Path, dst: Path) -> None:
+    """Mirror every path the migration scans, symlinks as symlinks, so the
+    migration gives the copy the same verdict as the real vault (a dangling
+    link stays dangling; a link out of the vault still points out of it)."""
     for src in _mig._files(vault):
-        if not src.is_file():        # broken symlink / directory: the real
-            continue                 # migration only warns on these
         out = dst / src.relative_to(vault)
         out.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, out)
+        if src.is_symlink():
+            out.symlink_to(_relink(Path(os.readlink(src)), vault, dst))
+        elif src.is_dir():
+            out.mkdir(exist_ok=True)
+        else:
+            shutil.copy2(src, out)
 
 
 def _content_roots() -> set[str]:

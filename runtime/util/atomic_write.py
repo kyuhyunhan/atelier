@@ -47,6 +47,8 @@ def replace_text(path: Path, text: str, expect: os.stat_result) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
             fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())   # data on disk before the rename
         os.chmod(tmp, expect.st_mode & 0o7777)
         now = target.stat()
         if (now.st_mtime_ns, now.st_size) != (expect.st_mtime_ns,

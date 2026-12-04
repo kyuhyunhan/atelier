@@ -470,15 +470,19 @@ def test_hard_linked_file_is_skipped(atelier_env):
     assert out["skipped"][0]["reason"] == "file has more than one hard link"
 
 
-def test_kind_source_in_a_body_does_not_make_a_note_a_source(tmp_path):
+def test_broken_note_blocks_only_inside_the_content_root(tmp_path):
     from runtime.util import source_hash as _sh
+    note = "---\n\nAn example:\n\n```yaml\nkind: source\n```\n"
     v = tmp_path / "v"
     _put(v, "raw/a.md", "---\ncontent_hash: old\nkind: source\n---\na\n")
-    _put(v, "raw/schema-note.md",
-         "---\n\nAn example:\n\n```yaml\nkind: source\n```\n")
+    _put(v, "workshop/schema-note.md", note)
     report = _mig.migrate(v, apply=True)
     assert report.errors == [] and len(report.warnings) == 1
     assert _sh.migrated(v)
+    w = tmp_path / "w"
+    _put(w, "raw/schema-note.md", note)
+    assert _mig.migrate(w, apply=True).errors
+    assert not _sh.migrated(w)
 
 
 def test_temp_files_are_unique_per_write(atelier_env, monkeypatch):
@@ -574,3 +578,40 @@ def test_read_only_file_is_skipped_not_replaced(atelier_env):
         assert out["skipped"][0]["reason"] == "file is read-only"
     finally:
         os.chmod(p, 0o644)
+
+
+# ── round 7 ───────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("kind_line", ["kind: source  # L1",
+                                       '"kind": source', "kind: !!str source"])
+def test_any_broken_yaml_in_content_root_blocks_the_marker(tmp_path,
+                                                           kind_line):
+    from runtime.util import source_hash as _sh
+    v = tmp_path / "v"
+    _put(v, "raw/a.md",
+         f"---\n{kind_line}\ncontent_hash: sha256:old\ntitle: [broken\n---\nb\n")
+    report = _mig.migrate(v, apply=True)
+    assert report.errors and not _sh.migrated(v)
+
+
+def test_shadow_gives_a_dangling_link_the_real_verdict(tmp_path):
+    from scripts.shadow_prepare import run as _shadow
+    v = tmp_path / "v"
+    _put(v, "raw/a.md", "---\ncontent_hash: old\nkind: source\n---\na\n")
+    (v / "raw" / "dangling.md").symlink_to(v / "raw" / "missing.md")
+    real = _mig.migrate(v)                      # dry run: the real verdict
+    assert real.errors
+    result = _shadow.run(v)
+    assert any("unreadable" in x for x in result["violations"])
+    assert result["migration"]["marker"] is False
+
+
+def test_verify_reports_a_patch_that_breaks_an_anchor(tmp_path):
+    v = tmp_path / "v"
+    p = _put(v, "raw/a.md", "---\ncontent_hash: &h sha256:old\nalias_of: *h\n"
+                            "kind: source\n---\nbody\n")
+    before = p.read_bytes()
+    report = _mig.migrate(v, apply=True)
+    assert p.read_bytes() == before
+    assert report.errors

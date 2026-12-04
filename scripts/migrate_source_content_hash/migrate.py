@@ -13,12 +13,14 @@ Safety properties:
   lines, exactly one differing line (the hash line), the frontmatter still
   parses, and every other key loads to the same value. Any failure is an
   error, and that file is left untouched.
-- **Ambiguity is an error, not a guess.** For a file that is (or, when it
-  cannot be parsed, looks like) a `kind: source` node: two `content_hash:`
-  lines, a hash key not on a plain `content_hash:` line, unparseable YAML,
-  an unclosed fence or non-UTF-8 bytes → an error, and no marker is
-  written. The same problems in any other file are only warnings: an
-  unrelated note can never block the migration.
+- **Ambiguity is an error, not a guess.** Inside the content root (where
+  sources live) every frontmatter document must be readable: an unreadable
+  file, non-UTF-8 bytes, an unclosed fence, unparseable YAML, two
+  `content_hash:` lines or a hash key off a plain `content_hash:` line → an
+  error, and no marker is written. A file there that does not start with a
+  fence is not a frontmatter document and is skipped. Outside the content
+  root the same problems are only warnings: an unrelated note can never
+  block the migration.
 - **Sources only** (prepare.is_source: `kind: source`, the schema's class
   field) inside the content root (prepare.in_content_root, the scope prepare
   manages). Claims, entities, kindless legacy pages and templates elsewhere
@@ -55,23 +57,6 @@ from runtime.util.source_hash import source_body_hash as body_hash
 
 _HASH_LINE_RE = re.compile(r"^content_hash:[^\r\n]*(?=\r?\n|\Z)", re.MULTILINE)
 _SKIP_DIRS = {".git", "node_modules", ".obsidian"}
-def _frontmatter_bytes(raw: bytes) -> bytes:
-    """The bytes between the opening fence and the next fence line — never
-    the body. When the fence never closes, only the lines up to the first
-    blank line count: a YAML block has no blank line, a body usually does."""
-    if not raw.startswith(b"---"):
-        return b""
-    m = re.search(rb"\r?\n---[ \t]*(\r?\n|\Z)", raw)
-    if m:
-        return raw[: m.start()]
-    blank = re.search(rb"\r?\n[ \t]*\r?\n", raw)
-    return raw[: blank.start()] if blank else raw
-
-
-_KIND_SOURCE_RE = re.compile(rb"^kind:[ \t]*['\"]?source['\"]?[ \t]*\r?$",
-                             re.MULTILINE)
-
-
 @dataclass
 class Report:
     applied: bool
@@ -101,7 +86,10 @@ def _verify(old: str, new: str, want: str) -> str | None:
     if not mo or not mn or mo.group(4) != mn.group(4) \
             or mo.group(1) != mn.group(1) or mo.group(3) != mn.group(3):
         return "body or fence changed"
-    fo, fn = yaml.safe_load(mo.group(2)), yaml.safe_load(mn.group(2))
+    try:
+        fo, fn = yaml.safe_load(mo.group(2)), yaml.safe_load(mn.group(2))
+    except yaml.YAMLError as exc:
+        return f"patched frontmatter does not parse: {exc.__class__.__name__}"
     if fn.get("content_hash") != want:
         return "hash did not land"
     fo.pop("content_hash", None)
@@ -145,10 +133,7 @@ def migrate(vault: Path, *, apply: bool = False) -> Report:
             (report.errors if managed else report.warnings).append(
                 f"{p}: unreadable: {exc.__class__.__name__}")
             continue
-        looks_source = managed and bool(
-            _KIND_SOURCE_RE.search(_frontmatter_bytes(raw)))
-
-        def problem(msg: str, path: Path = p, src: bool = looks_source) -> None:
+        def problem(msg: str, path: Path = p, src: bool = managed) -> None:
             (report.errors if src else report.warnings).append(f"{path}: {msg}")
 
         try:

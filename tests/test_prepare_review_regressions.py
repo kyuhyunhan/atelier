@@ -615,3 +615,41 @@ def test_verify_reports_a_patch_that_breaks_an_anchor(tmp_path):
     report = _mig.migrate(v, apply=True)
     assert p.read_bytes() == before
     assert report.errors
+
+
+# ── round 8 ───────────────────────────────────────────────────────────────
+
+
+def test_thematic_break_and_empty_frontmatter_are_not_errors(tmp_path):
+    from runtime.util import source_hash as _sh
+    v = tmp_path / "v"
+    _put(v, "raw/personal/hr.md", "-----\nJust a note\n")
+    _put(v, "raw/personal/empty.md", "---\n---\nbody\n")
+    _put(v, "raw/a.md", "---\ncontent_hash: old\nkind: source\n---\na\n")
+    report = _mig.migrate(v, apply=True)
+    assert report.errors == [] and _sh.migrated(v)
+
+
+def test_bom_source_is_migrated_and_prepared_with_bom_kept(atelier_env,
+                                                           tmp_path):
+    text = "﻿---\ncontent_hash: old\nkind: source\nword_count: 9\n---\nx\n"
+    v = tmp_path / "v"
+    p = _put(v, "raw/bom.md", text)
+    assert _mig.migrate(v, apply=True).would_change == [str(p)]
+    assert p.read_text(encoding="utf-8").startswith("﻿---\n")
+    q = _put(atelier_env["wiki"], "raw/bom.md", text)
+    out = _prep.prepare_commit(paths=[str(q)])
+    data = q.read_text(encoding="utf-8")
+    assert out["modified"] and data.startswith("﻿---\n")
+    assert "word_count: 1" in data
+
+
+def test_shadow_link_to_a_non_markdown_target_is_not_a_false_error(tmp_path):
+    from scripts.shadow_prepare import run as _shadow
+    v = tmp_path / "v"
+    _put(v, "raw/a.md", "---\ncontent_hash: old\nkind: source\n---\na\n")
+    snip = _put(v, ".obsidian/snippets/a.md", "plain snippet\n")
+    (v / "raw" / "snip.md").symlink_to(snip)
+    assert _mig.migrate(v).errors == []          # the real verdict
+    result = _shadow.run(v)
+    assert result["violations"] == [] and result["migration"]["marker"]

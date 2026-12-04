@@ -23,7 +23,8 @@ import yaml
 
 # same fence tolerance as prepare: spaced fences, CRLF, a closing fence at EOF
 _FM_RE = re.compile(
-    r"\A(---[ \t]*\r?\n)(.*?\r?\n)(---[ \t]*(?:\r?\n|\Z))(.*)\Z", re.DOTALL)
+    r"\A(\ufeff?---[ \t]*\r?\n)((?:.*?\r?\n)?)(---[ \t]*(?:\r?\n|\Z))(.*)\Z",
+    re.DOTALL)
 _TOP_KEY_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*):", re.MULTILINE)
 
 

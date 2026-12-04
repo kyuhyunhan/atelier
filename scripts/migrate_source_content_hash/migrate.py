@@ -57,6 +57,8 @@ from runtime.util.source_hash import source_body_hash as body_hash
 
 _HASH_LINE_RE = re.compile(r"^content_hash:[^\r\n]*(?=\r?\n|\Z)", re.MULTILINE)
 _SKIP_DIRS = {".git", "node_modules", ".obsidian"}
+# a real opening fence line (optional BOM), not a `-----` thematic break
+_FENCE_START_RE = re.compile(r"\ufeff?---[ \t]*\r?\n")
 @dataclass
 class Report:
     applied: bool
@@ -141,7 +143,7 @@ def migrate(vault: Path, *, apply: bool = False) -> Report:
         except UnicodeDecodeError:
             problem("not UTF-8")
             continue
-        if not text.startswith("---"):
+        if not _FENCE_START_RE.match(text):     # no frontmatter document
             continue
         m = _FM_RE.match(text)
         if not m:

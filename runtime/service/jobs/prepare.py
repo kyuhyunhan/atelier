@@ -36,6 +36,11 @@ rewritten and nothing is stamped. A missing content_hash is always a baseline.
 An existing `edited_at` that is not a block list is never rewritten: the file
 is skipped instead.
 
+Fences: an optional UTF-8 BOM, `---` with optional trailing spaces, LF or
+CRLF, a closing fence at EOF; an empty frontmatter is no mapping and is
+skipped. Paths are compared as given: on a case-insensitive filesystem the
+vault path in config must match the case of the paths passed in.
+
 Preservation: the file is patched as text. Top-level key positions come from
 the YAML parser, not a regex. The body, the fences, the line endings and every
 other key block keep their exact bytes; only the blocks above are replaced, or
@@ -72,7 +77,8 @@ def _vault_root() -> Path:
 
 
 _FM_RE = re.compile(
-    r"\A(---[ \t]*\r?\n)(.*?\r?\n)(---[ \t]*(?:\r?\n|\Z))(.*)\Z", re.DOTALL)
+    r"\A(\ufeff?---[ \t]*\r?\n)((?:.*?\r?\n)?)(---[ \t]*(?:\r?\n|\Z))(.*)\Z",
+    re.DOTALL)
 _WORD_RX = re.compile(r"\w+", re.UNICODE)
 _ASSET_RX = re.compile(
     r"!\[[^\]]*\]\(([^)\s]+)\)"             # markdown image

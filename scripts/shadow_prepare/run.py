@@ -36,27 +36,34 @@ from tests.prepare_support import check_preserved, key_blocks, split
 _ALLOWED = {"word_count", "embedded_assets", "entry_id", "content_hash",
             "edited_at"}
 
-def _relink(target: Path, vault: Path, dst: Path) -> Path:
-    """An absolute link into the vault must point into the copy; anything
-    else (relative, or out of the vault) is kept as is."""
-    if target.is_absolute():
-        for root in (vault, vault.resolve()):
-            try:
-                return dst / target.relative_to(root)
-            except ValueError:
-                continue
-    return target
+def _relink(link: Path, vault: Path, dst: Path, copied: set[Path]) -> Path:
+    """Where the copy of `link` must point so the migration judges it as it
+    judges the real one: a copied or missing in-vault target → inside the
+    copy (so a dangling link stays dangling); a target the
+    copy does not hold (not markdown, skipped dir) → the real file, which
+    then sits outside the copy and is never written; else as is."""
+    raw = Path(os.readlink(link))
+    real = (link.parent / raw).resolve() if not raw.is_absolute() \
+        else raw.resolve()
+    try:
+        rel = real.relative_to(vault.resolve())
+    except ValueError:
+        return raw                               # out of the vault: as is
+    # a dangling target stays dangling inside the copy (same "unreadable")
+    return dst / rel if rel in copied or not real.exists() else real
 
 
 def _copy_markdown(vault: Path, dst: Path) -> None:
     """Mirror every path the migration scans, symlinks as symlinks, so the
     migration gives the copy the same verdict as the real vault (a dangling
     link stays dangling; a link out of the vault still points out of it)."""
-    for src in _mig._files(vault):
+    files = _mig._files(vault)
+    copied = {f.relative_to(vault) for f in files if not f.is_symlink()}
+    for src in files:
         out = dst / src.relative_to(vault)
         out.parent.mkdir(parents=True, exist_ok=True)
         if src.is_symlink():
-            out.symlink_to(_relink(Path(os.readlink(src)), vault, dst))
+            out.symlink_to(_relink(src, vault, dst, copied))
         elif src.is_dir():
             out.mkdir(exist_ok=True)
         else:

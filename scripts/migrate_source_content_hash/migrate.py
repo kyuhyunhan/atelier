@@ -1,0 +1,137 @@
+"""One-time migration: every `kind: source` content_hash → sha256(body.strip()).
+
+The schema defines a source's content_hash as the content address of its body
+(base.yaml), and prepare_commit now detects real edits by comparing against
+it. Older writers stored other hashes (frontmatter JSON, unstripped body,
+unknown). This rewrites them to the body hash so prepare starts from a clean
+baseline and never mistakes them for edits.
+
+Safety properties:
+- **One line per file.** Only the `content_hash:` line changes. The file is
+  patched as text; the YAML is never re-dumped.
+- **Verified before write.** Every new text is checked: the same number of
+  lines, exactly one differing line (the hash line), the frontmatter still
+  parses, and every other key loads to the same value. Any failure is an
+  error, and that file is left untouched.
+- **Ambiguity is an error, not a guess.** Two `content_hash:` lines,
+  unparseable YAML, or a frontmatter fence that doesn't close → reported.
+- **Sources only.** Claims and entities keep their own convention.
+- **No edited_at.** A hash fix is not an edit.
+- **Idempotent + reversible via git.** A second run changes nothing.
+
+Dry-run by default; pass --apply to write.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+import yaml
+
+from runtime.service.jobs.prepare import body_hash
+
+_FM_RE = re.compile(r"\A---\n(.*?\n)---\n(.*)\Z", re.DOTALL)
+_HASH_LINE_RE = re.compile(r"^content_hash:[^\n]*$", re.MULTILINE)
+_SKIP_DIRS = {".git", "node_modules", ".obsidian"}
+
+
+@dataclass
+class Report:
+    applied: bool
+    scanned: int = 0
+    would_change: list[str] = field(default_factory=list)
+    missing_hash: list[str] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+
+
+def _files(vault: Path) -> list[Path]:
+    return sorted(p for p in vault.rglob("*.md")
+                  if not (_SKIP_DIRS & set(p.relative_to(vault).parts)))
+
+
+def _verify(old: str, new: str, want: str) -> str | None:
+    """None when `new` is `old` with only the hash line changed to `want`."""
+    lo, ln = old.split("\n"), new.split("\n")
+    if len(lo) != len(ln):
+        return "line count changed"
+    diff = [(a, b) for a, b in zip(lo, ln, strict=True) if a != b]
+    if len(diff) != 1 or not diff[0][0].startswith("content_hash:") \
+            or diff[0][1] != f"content_hash: {want}":
+        return f"unexpected diff: {diff!r}"
+    mo, mn = _FM_RE.match(old), _FM_RE.match(new)
+    if not mo or not mn or mo.group(2) != mn.group(2):
+        return "body changed"
+    fo, fn = yaml.safe_load(mo.group(1)), yaml.safe_load(mn.group(1))
+    if fn.get("content_hash") != want:
+        return "hash did not land"
+    fo.pop("content_hash", None)
+    fn.pop("content_hash", None)
+    if fo != fn:
+        return "another key changed value"
+    return None
+
+
+def migrate(vault: Path, *, apply: bool = False) -> Report:
+    report = Report(applied=apply)
+    for p in _files(vault):
+        report.scanned += 1
+        text = p.read_text(encoding="utf-8")
+        if not text.startswith("---"):
+            continue
+        m = _FM_RE.match(text)
+        if not m:
+            report.errors.append(f"{p}: frontmatter fence not closed")
+            continue
+        fm_text, body = m.group(1), m.group(2)
+        try:
+            fm = yaml.safe_load(fm_text)
+        except yaml.YAMLError as exc:
+            report.errors.append(f"{p}: yaml error: {exc.__class__.__name__}")
+            continue
+        if not isinstance(fm, dict) or fm.get("kind") != "source":
+            continue
+        lines = _HASH_LINE_RE.findall(fm_text)
+        if not lines:
+            report.missing_hash.append(str(p))
+            continue
+        if len(lines) > 1:
+            report.errors.append(f"{p}: {len(lines)} content_hash lines")
+            continue
+        want = body_hash(body)
+        if fm.get("content_hash") == want:
+            continue
+        new_fm = _HASH_LINE_RE.sub(f"content_hash: {want}", fm_text, count=1)
+        new_text = f"---\n{new_fm}---\n{body}"
+        problem = _verify(text, new_text, want)
+        if problem:
+            report.errors.append(f"{p}: {problem}")
+            continue
+        report.would_change.append(str(p))
+        if apply:
+            tmp = p.with_name(f".{p.name}.migrate.tmp")
+            tmp.write_text(new_text, encoding="utf-8")
+            os.replace(tmp, p)
+    return report
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--vault", type=Path, required=True)
+    ap.add_argument("--apply", action="store_true")
+    args = ap.parse_args(argv)
+    report = migrate(args.vault.expanduser(), apply=args.apply)
+    summary = {k: (len(v) if isinstance(v, list) else v)
+               for k, v in asdict(report).items()}
+    print(json.dumps(summary, ensure_ascii=False))
+    for e in report.errors:
+        print("ERROR", e, file=sys.stderr)
+    return 1 if report.errors else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

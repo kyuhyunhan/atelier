@@ -37,6 +37,7 @@ import yaml
 from ...index import parse as _parse
 from ...structure import resolver as _structure
 from ...util import config as _config
+from ...util import source_hash as _source_hash
 
 # The surfacing ladder (mirrors recall_v7._LADDER) — query ⊂ proactive ⊂ always.
 TIER_QUERY = "query"
@@ -518,7 +519,8 @@ def write_operational_source(*, statement: str, body: str,
         front["captured_at"] = captured_at
     if source_extra:
         front.update(source_extra)
-    front["content_hash"] = _content_hash(front)
+    # a Source's content_hash addresses its body (base.yaml), not frontmatter
+    front["content_hash"] = _source_hash.source_body_hash(body or "")
     _atomic_write(out, _emit(front, body or ""))
     return {"path": str(out), "entry_id": eid}
 
@@ -636,8 +638,7 @@ def refresh_operational_source_body(*, statement: str, body: str,
         if body_sha:
             new_fm["body_sha"] = body_sha
         new_fm["revised_at"] = revised_at or _now_iso()
-        new_fm.pop("content_hash", None)
-        new_fm["content_hash"] = _content_hash(new_fm)
+        new_fm["content_hash"] = _source_hash.source_body_hash(body)
         _atomic_write(path, _emit(new_fm, body))
         return {"path": str(path), "entry_id": eid, "changed": True}
     return None

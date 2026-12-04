@@ -1,4 +1,4 @@
-"""Regression tests for the PR #121 review findings, one per finding."""
+"""Regression tests for the PR #121 review findings (rounds 1 and 2)."""
 from __future__ import annotations
 
 from datetime import UTC, datetime
@@ -11,7 +11,7 @@ from runtime.service.jobs import prepare as _prep
 from runtime.util import clock as _clock
 from scripts.migrate_source_content_hash import migrate as _mig
 
-from .prepare_support import body_hash, key_blocks, raw_body_hash, split
+from .prepare_support import body_hash, key_blocks, mark_migrated, raw_body_hash, split
 
 NOW = datetime(2026, 2, 2, 9, 0, 0, tzinfo=UTC)
 
@@ -34,6 +34,7 @@ def _fm(p: Path) -> dict:
 
 
 def test_append_to_indented_edited_at_list_stays_valid(atelier_env):
+    mark_migrated(atelier_env["wiki"])
     old = ("edited_at:\n  - value: '2026-01-01T00:00:00+01:00'\n"
            "    precision: second\n    timezone: Europe/Berlin\n")
     p = _put(atelier_env["wiki"], "raw/a.md",
@@ -98,6 +99,7 @@ def test_old_youtube_hash_is_a_silent_baseline(atelier_env):
 
 def test_kindless_doc_under_content_root_is_a_source(atelier_env):
     vault = atelier_env["wiki"]
+    mark_migrated(vault)
     p = _put(vault, "raw/personal/diary/d.md",
              "---\nschema_version: 4\ntitle: d\nword_count: 1\n---\nfirst\n")
     _prep.prepare_commit(paths=[str(p)])
@@ -171,3 +173,72 @@ def test_shadow_findings_key_on_page_slug(tmp_path):
                  encoding="utf-8")
     found = _shadow._findings(tmp_path, [Path("raw/bad.md")])
     assert found and all(k.startswith("raw/bad.md|") for k in found)
+
+
+# ── round 2 ───────────────────────────────────────────────────────────────
+
+
+def test_shadow_run_survives_plain_notes_and_sees_kindless_sources(tmp_path):
+    from scripts.shadow_prepare import run as _shadow
+    v = tmp_path / "v"
+    _put(v, "raw/k/plain.md", "plain note, no frontmatter\n")
+    _put(v, "raw/k/fence.md", "---  \nkind: source\nword_count: 0\n---")
+    _put(v, "raw/personal/diary/nokind.md",
+         "---\nschema_version: 4\ntitle: n\nword_count: 1\n---\nbody\n")
+    result = _shadow.run(v)
+    assert result["violations"] == []
+    # the kindless doc was treated as a source in the temp vault
+    assert result["prepare"]["changed_keys"].get("content_hash", 0) >= 1
+
+
+def test_operational_source_writer_uses_the_body_hash(atelier_env):
+    from runtime.service.learnings import claims_io as _cio
+    out = _cio.write_operational_source(statement="A synthetic lesson",
+                                        body="Some body text.\n",
+                                        vault=atelier_env["wiki"])
+    fm_text, body = split(Path(out["path"]).read_text(encoding="utf-8"))
+    assert yaml.safe_load(fm_text)["content_hash"] == body_hash(body)
+
+
+def test_path_outside_vault_is_never_written(atelier_env, tmp_path):
+    outside = tmp_path / "elsewhere" / "x.md"
+    outside.parent.mkdir()
+    outside.write_text("---\nkind: source\nword_count: 9\n---\nx\n",
+                       encoding="utf-8")
+    before = outside.read_bytes()
+    out = _prep.prepare_commit(paths=[str(outside)])
+    assert outside.read_bytes() == before
+    assert out["skipped"][0]["reason"] == "outside the vault"
+
+
+def test_mixed_line_endings_are_skipped(atelier_env):
+    text = "---\r\nkind: source\nword_count: 9\r\ntitle: t\n---\nx\n"
+    p = _put(atelier_env["wiki"], "raw/mixed.md", text)
+    out = _prep.prepare_commit(paths=[str(p)])
+    assert p.read_bytes().decode("utf-8") == text
+    assert out["skipped"][0]["reason"] == "mixed line endings in frontmatter"
+
+
+def test_zone_directory_is_a_clean_config_error(tmp_path, monkeypatch):
+    from runtime.util import config as _config
+    monkeypatch.setattr(_config, "SECRETS_ENV", tmp_path / "none.env")
+    cfg = tmp_path / "c.yaml"
+    cfg.write_text(yaml.safe_dump({"vault": {"local": str(tmp_path),
+                                             "timezone": "Europe"}}))
+    with pytest.raises(ValueError, match="timezone"):
+        _config.load(cfg)
+
+
+def test_migration_marker_only_after_a_clean_apply(tmp_path):
+    from runtime.util import source_hash as _sh
+    v = tmp_path / "v"
+    _put(v, "raw/a.md", "---\ncontent_hash: old\nkind: source\n---\na\n")
+    _mig.migrate(v)                      # dry run
+    assert not _sh.migrated(v)
+    _put(v, "raw/bad.md", "---\ncontent_hash: a\ncontent_hash: b\n"
+                          "kind: source\n---\nb\n")
+    assert _mig.migrate(v, apply=True).errors
+    assert not _sh.migrated(v)           # errors → no marker
+    (v / "raw/bad.md").unlink()
+    _mig.migrate(v, apply=True)
+    assert _sh.migrated(v)

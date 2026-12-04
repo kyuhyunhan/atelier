@@ -16,12 +16,19 @@ from .prepare_support import (
     corpus,
     fm_json_hash,
     key_blocks,
+    mark_migrated,
     raw_body_hash,
     split,
 )
 
 WINTER = datetime(2026, 12, 4, 17, 18, 35, tzinfo=UTC)
 SUMMER = datetime(2026, 7, 1, 8, 0, 0, tzinfo=UTC)
+
+
+@pytest.fixture(autouse=True)
+def _migrated(atelier_env: dict) -> None:
+    """Edit detection is on in this module (the migration has run)."""
+    mark_migrated(atelier_env["wiki"])
 
 
 def _set(monkeypatch: pytest.MonkeyPatch, tz: str | None,
@@ -121,14 +128,17 @@ def test_append_keeps_existing_stamps_byte_identical(atelier_env, monkeypatch):
                                            "word_count", "embedded_assets"}) == []
 
 
-@pytest.mark.parametrize("legacy", ["fm_json", "raw_body"])
-def test_legacy_hash_with_unchanged_body_rebaselines_silently(
+@pytest.mark.parametrize("legacy", ["fm_json", "raw_body", "unknown"])
+def test_before_migration_any_mismatch_rebaselines_silently(
         atelier_env, monkeypatch, legacy):
+    from runtime.util import source_hash as _sh
+    _sh.marker_path(atelier_env["wiki"]).unlink()
     _set(monkeypatch, "Europe/Berlin")
     body = "legacy body\n"
     p = _src(atelier_env["wiki"], f"{legacy}.md", "PLACEHOLDER", body)
     fm = _fm(p)
-    h = fm_json_hash(fm) if legacy == "fm_json" else raw_body_hash(body)
+    h = {"fm_json": fm_json_hash(fm), "raw_body": raw_body_hash(body),
+         "unknown": "sha256:" + "f" * 64}[legacy]
     p.write_text(p.read_text(encoding="utf-8").replace("PLACEHOLDER", h),
                  encoding="utf-8")
     _prep.prepare_commit(paths=[str(p)])
@@ -163,3 +173,37 @@ def test_claim_never_gets_edited_at_or_new_hash(atelier_env, monkeypatch):
     ka = key_blocks(split(p.read_text(encoding="utf-8"))[0])
     assert ka["content_hash"] == kb["content_hash"]
     assert "edited_at" not in ka
+
+
+def test_after_migration_a_mismatch_is_an_edit(atelier_env, monkeypatch):
+    _set(monkeypatch, "Europe/Berlin")
+    p = _src(atelier_env["wiki"], "post.md", "sha256:" + "e" * 64, "body\n")
+    out = _prep.prepare_commit(paths=[str(p)])
+    assert out["edit_detection"] is True
+    assert len(_fm(p)["edited_at"]) == 1
+
+
+def test_crlf_checkout_of_lf_hashed_body_is_not_an_edit(atelier_env,
+                                                         monkeypatch):
+    _set(monkeypatch, "Europe/Berlin")
+    lf_body = "line one\nline two\n"
+    p = _src(atelier_env["wiki"], "crlf.md", body_hash(lf_body), "x")
+    text = p.read_text(encoding="utf-8").replace("x", "")
+    p.write_bytes((text + lf_body.replace("\n", "\r\n")).encode("utf-8"))
+    _prep.prepare_commit(paths=[str(p)])
+    assert "edited_at" not in _fm(p)
+
+
+@pytest.mark.parametrize("history", [
+    "edited_at: '2026-01-01T00:00:00+01:00'\n",
+    "edited_at: {value: '2026-01-01T00:00:00+01:00'}\n",
+    "edited_at: [{value: '2026-01-01T00:00:00+01:00'}]\n",
+])
+def test_unusual_history_is_never_rewritten(atelier_env, monkeypatch, history):
+    _set(monkeypatch, "Europe/Berlin")
+    p = _src(atelier_env["wiki"], "hist.md", body_hash("old\n"), "new\n",
+             extra=history)
+    before = p.read_bytes()
+    out = _prep.prepare_commit(paths=[str(p)])
+    assert p.read_bytes() == before
+    assert out["skipped"] and out["modified"] == []

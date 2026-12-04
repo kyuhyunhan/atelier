@@ -19,7 +19,6 @@ the ingest manually.
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 import shutil
@@ -33,6 +32,7 @@ import yaml
 from ...structure import resolver as _structure
 from ...util import clock as _clock
 from ...util import config as _config
+from ...util import source_hash as _source_hash
 
 _VTT_TIME_RX = re.compile(r"(\d{2}):(\d{2}):(\d{2})\.\d+")
 _VTT_TAG_RX = re.compile(r"<[^>]+>")          # any inline tag (strip): <00:00:06>, <c>, <i>, <v …>
@@ -310,9 +310,8 @@ def youtube_ingest(*, url: str,
         "domain": "knowledge",
         "sensitivity": "public",
         "attributed_to": channel or "youtube",   # PROV-O wasAttributedTo: the channel
-        # the schema's source convention: hash of the stripped FILE body
-        "content_hash": "sha256:" + hashlib.sha256(
-            file_body.strip().encode("utf-8")).hexdigest(),
+        # the schema's source convention: hash of the FILE body
+        "content_hash": _source_hash.source_body_hash(file_body),
         "created_at": [created_entry],
         "collected_at": [{
             "value": _now_iso(),

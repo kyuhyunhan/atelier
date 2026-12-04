@@ -17,7 +17,7 @@ def _vault(tmp_path: Path) -> tuple[Path, dict[Path, str]]:
     vault = tmp_path / "vault"
     placed: dict[Path, str] = {}
     for c in CASES:
-        sub = "graph/atomic" if c.kind == "claim" else "raw/personal/faith"
+        sub = "graph/atomic" if c.kind == "claim" else "raw/personal/notes"
         p = vault / sub / c.filename
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_bytes(c.text.encode("utf-8"))

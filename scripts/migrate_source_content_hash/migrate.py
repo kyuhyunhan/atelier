@@ -19,6 +19,9 @@ Safety properties:
   the content root). Claims and entities keep their own convention.
 - **No edited_at.** A hash fix is not an edit.
 - **Idempotent + reversible via git.** A second run changes nothing.
+- **Marker.** A clean `--apply` (no errors) writes
+  `<graph_root>/meta/source-content-hash.yaml`. prepare_commit stamps
+  `edited_at` on a hash mismatch only once that marker exists.
 
 Dry-run by default; pass --apply to write.
 """
@@ -34,7 +37,10 @@ from pathlib import Path
 
 import yaml
 
-from runtime.service.jobs.prepare import _FM_RE, body_hash, is_source
+from runtime.service.jobs.prepare import _FM_RE, is_source
+from runtime.util import clock as _clock
+from runtime.util import source_hash as _source_hash
+from runtime.util.source_hash import source_body_hash as body_hash
 
 _HASH_LINE_RE = re.compile(r"^content_hash:[^\r\n]*(?=\r?\n|\Z)", re.MULTILINE)
 _SKIP_DIRS = {".git", "node_modules", ".obsidian"}
@@ -47,6 +53,7 @@ class Report:
     would_change: list[str] = field(default_factory=list)
     missing_hash: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    marker: str | None = None
 
 
 def _files(vault: Path) -> list[Path]:
@@ -120,6 +127,15 @@ def migrate(vault: Path, *, apply: bool = False) -> Report:
             with tmp.open("w", encoding="utf-8", newline="") as fh:
                 fh.write(new_text)
             os.replace(tmp, p)
+    if apply and not report.errors:
+        marker = _source_hash.marker_path(vault)
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(yaml.safe_dump({
+            "version": 1,
+            "migrated_at": _clock.now_iso(),
+            "changed": len(report.would_change),
+        }, sort_keys=True), encoding="utf-8")
+        report.marker = str(marker)
     return report
 
 

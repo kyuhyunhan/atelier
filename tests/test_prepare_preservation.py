@@ -33,7 +33,7 @@ def berlin(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _place(vault: Path, case: Case) -> Path:
-    sub = "graph/atomic" if case.kind == "claim" else "raw/personal/faith"
+    sub = "graph/atomic" if case.kind == "claim" else "raw/personal/notes"
     p = vault / sub / case.filename
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_bytes(case.text.encode("utf-8"))
@@ -81,12 +81,9 @@ def test_p3_allowed_keys_follow_their_rules(atelier_env: dict, berlin: None,
     else:
         assert ka["content_hash"] == kb["content_hash"]
 
-    # edited_at: never added by prepare alone (no body change happened).
-    # An unknown hash is indistinguishable from a real body edit, so it IS
-    # stamped — the source-hash migration must run before prepare does.
-    if case.hash_shape == "unknown":
-        assert len(now["edited_at"]) == len(before.get("edited_at") or []) + 1
-    elif "edited_at" in kb:
+    # edited_at: never added before the migration marker exists, whatever
+    # the stored hash convention (no body change happened)
+    if "edited_at" in kb:
         assert ka["edited_at"] == kb["edited_at"]
     else:
         assert "edited_at" not in ka
@@ -128,3 +125,21 @@ def test_scan_all_opt_in_still_preserves(atelier_env: dict,
     for p, c in placed.items():
         assert check_preserved(c.text, p.read_text(encoding="utf-8"),
                                ALLOWED) == [], c.name
+
+
+@pytest.mark.parametrize("case", CASES, ids=[c.name for c in CASES])
+def test_after_migration_only_a_non_body_hash_is_an_edit(atelier_env: dict,
+                                                        berlin: None,
+                                                        case: Case) -> None:
+    """Why the migration must run first: once the marker exists, any stored
+    hash other than the body hash means the body changed."""
+    from .prepare_support import mark_migrated
+    mark_migrated(atelier_env["wiki"])
+    p = _place(atelier_env["wiki"], case)
+    _prep.prepare_commit(paths=[str(p)])
+    after = p.read_text(encoding="utf-8")
+    assert check_preserved(case.text, after, ALLOWED) == []
+    kb, ka = key_blocks(split(case.text)[0]), key_blocks(split(after)[0])
+    stamped = ka.get("edited_at") != kb.get("edited_at")
+    assert stamped == (case.kind == "source"
+                       and case.hash_shape in {"fm_json", "raw_body", "unknown"})

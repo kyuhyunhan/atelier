@@ -6,32 +6,38 @@ For each input file it may change only these top-level frontmatter keys:
 2. `word_count`      — recalculated from the body
 3. `embedded_assets` — re-detected from the body, unless the stored list holds
                        dicts (`{description, path}`), which are never rewritten
-4. `content_hash`    — sources only: `sha256(body.strip())`, the schema's
-                       "content address of the node body"
+4. `content_hash`    — sources only: `source_hash.source_body_hash(body)`,
+                       the schema's "content address of the node body"
 5. `edited_at`       — sources only: one `clock.stamp()` entry is appended
                        when the body really changed, i.e. the stored
-                       content_hash is a body hash that no longer matches
+                       content_hash no longer matches the body
 
 A source is `kind: source`, or a doc with no `kind` under the content root
-(schema-4 personal docs). A missing content_hash, or a legacy one (frontmatter
-JSON, unstripped body, a youtube body without its title line), is a baseline:
-it is rewritten to the body hash with no edited_at. Other kinds (claims,
-entities) keep their own content_hash convention and never get edited_at here.
+(schema-4 personal docs). Other kinds (claims, entities) keep their own
+content_hash convention and never get edited_at here.
+
+Edit detection needs every source on the body hash, which the one-time
+migration (scripts/migrate_source_content_hash) guarantees and records with a
+vault marker (`source_hash.migrated`). Until the marker exists, a mismatch may
+be an older writer's convention, so it is only a baseline: the hash is
+rewritten and nothing is stamped. A missing content_hash is always a baseline.
+An existing `edited_at` that is not a block list is never rewritten: the file
+is skipped instead.
 
 Preservation: the file is patched as text. Top-level key positions come from
 the YAML parser, not a regex. The body, the fences, the line endings and every
 other key block keep their exact bytes; only the blocks above are replaced, or
 inserted at their sorted position. Before writing, the new frontmatter is
 parsed and must equal the old one plus exactly the planned changes; otherwise
-the file is not written and is reported in `skipped`. A second run is a no-op.
+the file is not written and is reported in `skipped`. A frontmatter with mixed
+line endings is skipped. A second run is a no-op.
 
 `paths=None` runs nothing unless `scan_all=True`; `paths=[]` is a no-op.
-Relative paths resolve against the vault root.
+Relative paths resolve against the vault root; a path outside the vault is
+never written (CLAUDE.md rule 7), only reported in `skipped`.
 """
 from __future__ import annotations
 
-import hashlib
-import json
 import os
 import re
 from pathlib import Path
@@ -42,6 +48,7 @@ import yaml
 from ...structure import resolver as _structure
 from ...util import clock as _clock
 from ...util import config as _config
+from ...util import source_hash as _source_hash
 from . import content_id as _content_id
 
 
@@ -74,12 +81,7 @@ def _detect_assets(body: str) -> list[str]:
     return found
 
 
-def _sha(text: str) -> str:
-    return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
-def body_hash(body: str) -> str:
-    return _sha(body.strip())
+body_hash = _source_hash.source_body_hash
 
 
 def _content_roots() -> set[str]:
@@ -95,21 +97,6 @@ def is_source(fm: dict[str, Any], rel_path: Path | None) -> bool:
     if rel_path is None or not rel_path.parts:
         return False
     return rel_path.parts[0] in _content_roots()
-
-
-def _legacy_hashes(fm: dict[str, Any], body: str) -> set[str]:
-    """Hashes an older writer may have stored for this exact body."""
-    out = {_sha(body)}
-    # youtube before the body-hash fix: the transcript without `# title\n\n`
-    if body.startswith("# ") and "\n\n" in body:
-        rest = body.split("\n\n", 1)[1]
-        out |= {_sha(rest), _sha(rest.strip())}
-    payload = {k: v for k, v in fm.items() if k != "content_hash"}
-    try:
-        out.add(_sha(json.dumps(payload, sort_keys=True, ensure_ascii=False)))
-    except (TypeError, ValueError):
-        pass   # e.g. an unquoted timestamp loaded as datetime
-    return out
 
 
 # ── text-level frontmatter patching ───────────────────────────────────────
@@ -180,36 +167,41 @@ def _set_block(blocks: Blocks, key: str, text: str) -> None:
     blocks.append((key, text))
 
 
+class _Skip(Exception):
+    """The file cannot be patched safely; the message says why."""
+
+
 def _append_stamp(blocks: Blocks, current: Any, stamp: dict[str, str]) -> None:
+    """Add one stamp, keeping every existing stamp's bytes. Only an absent or
+    empty history is (re)written; any other non-list or flow-style history is
+    left alone and the file is skipped."""
     item = yaml.safe_dump([stamp], sort_keys=False, allow_unicode=True,
                           width=1_000_000)
     for i, (k, t) in enumerate(blocks):
         if k != "edited_at":
             continue
         own, tail = _own_and_tail(t)
+        if current is None or current == []:
+            blocks[i] = (k, _dump_key("edited_at", [stamp]) + tail)
+            return
+        if not isinstance(current, list):
+            raise _Skip("edited_at is not a list")
         own_lines = own.splitlines(keepends=True)
         indent = next((m.group(1) for ln in own_lines[1:]
                        if (m := _ITEM_RE.match(ln))), None)
-        if (isinstance(current, list) and current and indent is not None
-                and own_lines[0].strip() == "edited_at:"):
-            # block-style list: append at the existing item indentation
-            item_text = "".join(indent + ln
-                                for ln in item.splitlines(keepends=True))
-            if not own.endswith("\n"):
-                own += "\n"
-            blocks[i] = (k, own + item_text + tail)
-        else:
-            prior = current if isinstance(current, list) else []
-            blocks[i] = (k, _dump_key("edited_at", [*prior, stamp]) + tail)
+        if indent is None:
+            raise _Skip("edited_at is not a block-style list")
+        # append at the existing item indentation
+        item_text = "".join(indent + ln for ln in item.splitlines(keepends=True))
+        if not own.endswith("\n"):
+            own += "\n"
+        blocks[i] = (k, own + item_text + tail)
         return
     _set_block(blocks, "edited_at", _dump_key("edited_at", [stamp]))
 
 
-class _Skip(Exception):
-    """The file cannot be patched safely; the message says why."""
-
-
-def _plan(path: Path, rel: Path | None, text: str) -> tuple[list[str], str]:
+def _plan(path: Path, rel: Path | None, text: str,
+          migrated: bool) -> tuple[list[str], str]:
     """(changed keys, new text). Raises _Skip when the file must be left
     alone."""
     m = _FM_RE.match(text)
@@ -217,6 +209,8 @@ def _plan(path: Path, rel: Path | None, text: str) -> tuple[list[str], str]:
         raise _Skip("no frontmatter")
     open_fence, fm_raw, close_fence, body = m.groups()
     crlf = "\r\n" in fm_raw
+    if crlf and "\n" in fm_raw.replace("\r\n", ""):
+        raise _Skip("mixed line endings in frontmatter")
     fm_text = fm_raw.replace("\r\n", "\n") if crlf else fm_raw
     try:
         fm = yaml.safe_load(fm_text)
@@ -254,8 +248,7 @@ def _plan(path: Path, rel: Path | None, text: str) -> tuple[list[str], str]:
         new_hash = body_hash(body)
         stored = fm.get("content_hash")
         if stored != new_hash:
-            edited = (isinstance(stored, str) and bool(stored)
-                      and stored not in _legacy_hashes(fm, body))
+            edited = migrated and isinstance(stored, str) and bool(stored)
             put("content_hash", new_hash)
             if edited:
                 stamp = _clock.stamp()
@@ -312,6 +305,7 @@ def prepare_commit(*, paths: list[str] | None = None, dry_run: bool = False,
             "prepare_commit needs explicit paths; pass scan_all=True to run "
             "over the whole content root.")
 
+    migrated = _source_hash.migrated(vault)
     modified: list[dict[str, Any]] = []
     skipped: list[dict[str, str]] = []
     missing: list[str] = []
@@ -319,10 +313,14 @@ def prepare_commit(*, paths: list[str] | None = None, dry_run: bool = False,
         if not p.exists():
             missing.append(str(p))
             continue
+        rel = _rel(p, vault)
+        if rel is None:
+            skipped.append({"path": str(p), "reason": "outside the vault"})
+            continue
         with p.open(encoding="utf-8", newline="") as fh:
             text = fh.read()
         try:
-            keys, new_text = _plan(p, _rel(p, vault), text)
+            keys, new_text = _plan(p, rel, text, migrated)
         except _Skip as why:
             skipped.append({"path": str(p), "reason": str(why)})
             continue
@@ -337,5 +335,6 @@ def prepare_commit(*, paths: list[str] | None = None, dry_run: bool = False,
         "modified": modified,
         "skipped": skipped,
         "missing": missing,
+        "edit_detection": migrated,
         "dry_run": dry_run,
     }

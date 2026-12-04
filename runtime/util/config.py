@@ -337,7 +337,7 @@ def load(path: Path | None = None) -> Config:
         from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
         try:
             ZoneInfo(str(tz_name))
-        except (ZoneInfoNotFoundError, ValueError) as exc:
+        except (ZoneInfoNotFoundError, ValueError, OSError) as exc:
             raise ValueError(
                 f"{path}: vault.timezone {tz_name!r} is not an IANA zone name "
                 "(e.g. Europe/Berlin).") from exc

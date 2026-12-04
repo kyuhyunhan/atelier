@@ -21,12 +21,23 @@ from dataclasses import dataclass
 
 import yaml
 
-_FM_RE = re.compile(r"\A---\n(.*?\n)---\n(.*)\Z", re.DOTALL)
+# same fence tolerance as prepare: spaced fences, CRLF, a closing fence at EOF
+_FM_RE = re.compile(
+    r"\A(---[ \t]*\r?\n)(.*?\r?\n)(---[ \t]*(?:\r?\n|\Z))(.*)\Z", re.DOTALL)
 _TOP_KEY_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*):", re.MULTILINE)
 
 
 def body_hash(body: str) -> str:
-    return "sha256:" + hashlib.sha256(body.strip().encode("utf-8")).hexdigest()
+    text = body.replace("\r\n", "\n").strip()
+    return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def mark_migrated(vault) -> None:
+    """Write the source-hash migration marker, enabling edit detection."""
+    from runtime.util import source_hash as _sh
+    m = _sh.marker_path(vault)
+    m.parent.mkdir(parents=True, exist_ok=True)
+    m.write_text("version: 1\n", encoding="utf-8")
 
 
 def raw_body_hash(body: str) -> str:
@@ -44,7 +55,13 @@ def split(text: str) -> tuple[str, str]:
     """(frontmatter text incl. trailing newline, body text) — byte-exact."""
     m = _FM_RE.match(text)
     assert m, "not a frontmatter document"
-    return m.group(1), m.group(2)
+    return m.group(2), m.group(4)
+
+
+def fences(text: str) -> tuple[str, str]:
+    m = _FM_RE.match(text)
+    assert m, "not a frontmatter document"
+    return m.group(1), m.group(3)
 
 
 def key_blocks(fm_text: str) -> dict[str, str]:
@@ -78,6 +95,8 @@ def check_preserved(before: str, after: str,
     fa, ba = split(after)
     if bb != ba:
         out.append(Violation("body bytes changed"))
+    if fences(before) != fences(after):
+        out.append(Violation("frontmatter fences changed"))
     kb, ka = key_blocks(fb), key_blocks(fa)
     for key, block in kb.items():
         if key in allowed:
@@ -121,7 +140,7 @@ def _plain_source_fm(h: str, extra: str = "") -> str:
         "- note: 가상의 아주 긴 메모가 여기에 들어가서 YAML 출력 폭을 넘어가 줄이 접히는 경우를\n"
         "    재현합니다\n"
         "  precision: second\n"
-        "  source: manual-batch-ingest\n"
+        "  source: synthetic-ingest\n"
         "  timezone: Europe/Berlin\n"
         "  value: '2026-02-02T08:00:00+01:00'\n"
         f"content_hash: {h}\n"

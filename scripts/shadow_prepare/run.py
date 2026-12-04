@@ -37,7 +37,8 @@ _TREES = ("raw", "provenance", "graph")
 
 
 def _snapshot(root: Path) -> dict[Path, str]:
-    return {p.relative_to(root): p.read_text(encoding="utf-8")
+    # bytes-faithful: no newline translation, so a line-ending change shows
+    return {p.relative_to(root): p.read_bytes().decode("utf-8")
             for p in sorted(root.rglob("*.md"))}
 
 
@@ -48,12 +49,14 @@ def _findings(root: Path, rels: list[Path]) -> Counter[str]:
 
 
 def _check_prepare_rules(rel: Path, before: str, after: str) -> list[str]:
-    out = [f"{rel}: {v}" for v in check_preserved(before, after, _ALLOWED)]
+    if after == before:
+        return []
     try:
         fb, _ = split(before)
         fa, _ = split(after)
     except AssertionError:
-        return out
+        return [f"{rel}: changed a file with no LF frontmatter"]
+    out = [f"{rel}: {v}" for v in check_preserved(before, after, _ALLOWED)]
     kb, ka = key_blocks(fb), key_blocks(fa)
     old = yaml.safe_load(fb) or {}
     if "edited_at" in ka and ka.get("edited_at") != kb.get("edited_at"):
@@ -65,7 +68,7 @@ def _check_prepare_rules(rel: Path, before: str, after: str) -> list[str]:
     if isinstance(assets, list) and any(isinstance(a, dict) for a in assets) \
             and ka.get("embedded_assets") != kb.get("embedded_assets"):
         out.append(f"{rel}: dict embedded_assets rewritten")
-    if old.get("kind") != "source" and \
+    if not _prep.is_source(old, rel) and \
             ka.get("content_hash") != kb.get("content_hash"):
         out.append(f"{rel}: non-source content_hash changed")
     return out
@@ -100,8 +103,17 @@ def run(vault: Path) -> dict:
 
         # ── step 2: prepare over every content file ──────────────────────
         content = [r for r in migrated if r.parts[0] in ("raw", "provenance")]
-        out = _prep.prepare_commit(paths=[str(tmp / r) for r in content])
-        prepared = _snapshot(tmp)
+        # prepare must see the temp copy as THE vault: the kindless-source
+        # rule and the migration marker are both resolved against it
+        real_root = _prep._vault_root
+        _prep._vault_root = lambda: tmp
+        try:
+            out = _prep.prepare_commit(paths=[str(tmp / r) for r in content])
+            prepared = _snapshot(tmp)
+            again = _prep.prepare_commit(
+                paths=[str(tmp / r) for r in content])
+        finally:
+            _prep._vault_root = real_root
         changed_keys: Counter[str] = Counter()
         for m in out["modified"]:
             changed_keys.update(m["fields"])
@@ -110,7 +122,6 @@ def run(vault: Path) -> dict:
                                                prepared[rel])
 
         # ── step 3: idempotence ──────────────────────────────────────────
-        again = _prep.prepare_commit(paths=[str(tmp / r) for r in content])
         if again["modified"]:
             violations.append(
                 f"second prepare run modified {len(again['modified'])} files")

@@ -1,0 +1,159 @@
+"""Shadow run: the source-hash migration + prepare_commit on a COPY of a vault.
+
+Never writes to the real vault. Copies raw/ (or provenance/) and graph/ to a
+temp dir, runs both steps there, and checks every file against its original:
+
+  migration  only the content_hash line may change (one line per file)
+  prepare    only word_count / embedded_assets / entry_id / content_hash /
+             edited_at may change, under their rules; no file may gain an
+             edited_at (no body changed); dict embedded_assets stay as they are
+  both       body bytes identical; schema validation finds nothing new;
+             a second prepare run is a no-op
+
+Exit code 0 only when every check passes. Prints a JSON summary.
+
+    python -m scripts.shadow_prepare.run --vault ~/Documents/gorae
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import shutil
+import sys
+import tempfile
+from collections import Counter
+from pathlib import Path
+
+import yaml
+
+from runtime.lint import validate_v4 as _validate
+from runtime.service.jobs import prepare as _prep
+from scripts.migrate_source_content_hash import migrate as _mig
+from tests.prepare_support import check_preserved, key_blocks, split
+
+_ALLOWED = {"word_count", "embedded_assets", "entry_id", "content_hash",
+            "edited_at"}
+_TREES = ("raw", "provenance", "graph")
+
+
+def _snapshot(root: Path) -> dict[Path, str]:
+    return {p.relative_to(root): p.read_text(encoding="utf-8")
+            for p in sorted(root.rglob("*.md"))}
+
+
+def _findings(root: Path, rels: list[Path]) -> Counter[str]:
+    found = _validate.validate_paths([root / r for r in rels], vault_root=root)
+    return Counter(f"{f.path}|{f.message}" if hasattr(f, "message")
+                   else str(f) for f in found)
+
+
+def _check_prepare_rules(rel: Path, before: str, after: str) -> list[str]:
+    out = [f"{rel}: {v}" for v in check_preserved(before, after, _ALLOWED)]
+    try:
+        fb, _ = split(before)
+        fa, _ = split(after)
+    except AssertionError:
+        return out
+    kb, ka = key_blocks(fb), key_blocks(fa)
+    old = yaml.safe_load(fb) or {}
+    if "edited_at" in ka and ka.get("edited_at") != kb.get("edited_at"):
+        out.append(f"{rel}: edited_at added or changed with no body edit")
+    if str(old.get("entry_id")) != "PENDING" and \
+            ka.get("entry_id") != kb.get("entry_id"):
+        out.append(f"{rel}: entry_id changed")
+    assets = old.get("embedded_assets")
+    if isinstance(assets, list) and any(isinstance(a, dict) for a in assets) \
+            and ka.get("embedded_assets") != kb.get("embedded_assets"):
+        out.append(f"{rel}: dict embedded_assets rewritten")
+    if old.get("kind") != "source" and \
+            ka.get("content_hash") != kb.get("content_hash"):
+        out.append(f"{rel}: non-source content_hash changed")
+    return out
+
+
+def run(vault: Path) -> dict:
+    tmp = Path(tempfile.mkdtemp(prefix="shadow-prepare-"))
+    try:
+        for tree in _TREES:
+            if (vault / tree).exists():
+                shutil.copytree(vault / tree, tmp / tree)
+        original = _snapshot(tmp)
+        violations: list[str] = []
+
+        # ── step 1: migration ────────────────────────────────────────────
+        report = _mig.migrate(tmp, apply=True)
+        violations += [f"migration error: {e}" for e in report.errors]
+        migrated = _snapshot(tmp)
+        for rel, before in original.items():
+            after = migrated[rel]
+            if after == before:
+                continue
+            for v in check_preserved(before, after, {"content_hash"}):
+                violations.append(f"migration {rel}: {v}")
+            diff = [1 for a, b in zip(before.split("\n"), after.split("\n"),
+                                      strict=False) if a != b]
+            if len(diff) != 1 or before.count("\n") != after.count("\n"):
+                violations.append(f"migration {rel}: not a one-line change")
+        # nothing outside the trees we copied could change; check the set
+        if set(migrated) != set(original):
+            violations.append("migration: file set changed")
+
+        # ── step 2: prepare over every content file ──────────────────────
+        content = [r for r in migrated if r.parts[0] in ("raw", "provenance")]
+        out = _prep.prepare_commit(paths=[str(tmp / r) for r in content])
+        prepared = _snapshot(tmp)
+        changed_keys: Counter[str] = Counter()
+        for m in out["modified"]:
+            changed_keys.update(m["fields"])
+        for rel in content:
+            violations += _check_prepare_rules(rel, migrated[rel],
+                                               prepared[rel])
+
+        # ── step 3: idempotence ──────────────────────────────────────────
+        again = _prep.prepare_commit(paths=[str(tmp / r) for r in content])
+        if again["modified"]:
+            violations.append(
+                f"second prepare run modified {len(again['modified'])} files")
+
+        # ── step 4: schema validation finds nothing new ──────────────────
+        all_rels = sorted(original)
+        orig_dir = Path(tempfile.mkdtemp(prefix="shadow-orig-"))
+        for tree in _TREES:
+            if (vault / tree).exists():
+                shutil.copytree(vault / tree, orig_dir / tree)
+        before_f = _findings(orig_dir, all_rels)
+        after_f = _findings(tmp, all_rels)
+        shutil.rmtree(orig_dir, ignore_errors=True)
+        new_findings = after_f - before_f
+        violations += [f"new validation finding: {k}" for k in new_findings]
+
+        return {
+            "files": len(original),
+            "content_files": len(content),
+            "migration": {"changed": len(report.would_change),
+                          "missing_hash": len(report.missing_hash),
+                          "errors": len(report.errors)},
+            "prepare": {"modified": len(out["modified"]),
+                        "skipped": len(out.get("skipped", [])),
+                        "changed_keys": dict(changed_keys)},
+            "validation": {"before": sum(before_f.values()),
+                           "after": sum(after_f.values())},
+            "violations": violations,
+        }
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--vault", type=Path, required=True)
+    args = ap.parse_args(argv)
+    result = run(args.vault.expanduser())
+    shown = {**result, "violations": result["violations"][:50],
+             "violation_count": len(result["violations"])}
+    print(json.dumps(shown, ensure_ascii=False, indent=2))
+    return 1 if result["violations"] else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

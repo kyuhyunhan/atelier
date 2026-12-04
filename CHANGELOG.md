@@ -4,6 +4,43 @@ All notable changes to atelier.
 
 ## [Unreleased]
 
+### Fixed — prepare_commit: real-edit `edited_at`, consistent timestamps, no file damage
+
+`prepare_commit` stamped `edited_at` on files whose body never changed,
+labelled local-time values `UTC`, and re-dumped frontmatter (dropping dict
+`embedded_assets`, the blank line after the frontmatter, comments). Now:
+
+- a `kind: source` gets `edited_at` only when its body really changed, judged
+  by its body `content_hash` (see `schema/data/base.yaml`);
+- every labelled `{value, precision, timezone}` stamp written by prepare,
+  new_doc and youtube comes from one clock, driven by the new
+  `vault.timezone` config key (IANA name; unset = true UTC). Other writers'
+  plain timestamps (claims, captures, reviews) still use the machine zone
+  and move to this clock in a follow-up;
+- files are patched as text and every patch is verified before it is written;
+- explicit `paths` are required (`scan_all=True` for a full scan).
+
+**Upgrade steps (required for edit tracking):**
+
+1. Upgrade the engine on every machine that writes to the vault, then restart
+   the daemon.
+2. Optional: set `vault.timezone` in `~/.atelier/config.yaml`.
+3. From the atelier checkout root (the `scripts` package is not installed),
+   run the one-time source-hash migration, dry run first:
+   `python -m scripts.migrate_source_content_hash.migrate --vault <vault>`,
+   then again with `--apply`. A clean apply writes
+   `<graph_root>/meta/source-content-hash.yaml`. To rehearse it, run
+   `python -m scripts.shadow_prepare.run --vault <vault>` (works on a copy).
+
+After the marker, whether a hash mismatch is an edit is judged from the
+file's git history (renames followed, copies not). Known limits are listed in
+`runtime/service/jobs/prepare.py`; each needs an unusual sequence of steps.
+
+Until the marker exists, `prepare_commit` reports `edit_detection: false` and
+records no `edited_at` at all (hash mismatches are only rebaselined), so run
+the migration before you rely on edit history. A new vault runs it once too;
+on an empty vault it only writes the marker.
+
 ### Changed — shrink the vocabulary the user is asked to hold
 
 An audit of the conceptual model (prompted by the maintainer reporting it

@@ -19,7 +19,6 @@ the ingest manually.
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 import shutil
@@ -31,7 +30,9 @@ from typing import Any
 import yaml
 
 from ...structure import resolver as _structure
+from ...util import clock as _clock
 from ...util import config as _config
+from ...util import source_hash as _source_hash
 
 _VTT_TIME_RX = re.compile(r"(\d{2}):(\d{2}):(\d{2})\.\d+")
 _VTT_TAG_RX = re.compile(r"<[^>]+>")          # any inline tag (strip): <00:00:06>, <c>, <i>, <v …>
@@ -63,10 +64,6 @@ def _knowledge_root(vault: Path) -> Path:
     if legacy.exists():
         return legacy
     return new  # fresh vault: default to the canonical tree
-
-
-def _now_iso() -> str:
-    return datetime.now(UTC).astimezone().isoformat(timespec="seconds")
 
 
 def _which(cmd: str) -> str | None:
@@ -255,10 +252,11 @@ def youtube_ingest(*, url: str,
         precise = (datetime.strptime(upload_date, "%Y%m%d")
                    .replace(tzinfo=UTC)
                    .isoformat(timespec="seconds"))
-        day = precise[:10]
+        created_entry = {"value": precise, "precision": "second",
+                         "timezone": "UTC"}
     except (TypeError, ValueError):
-        precise = _now_iso()
-        day = precise[:10]
+        created_entry = _clock.stamp()
+    day = created_entry["value"][:10]
 
     body: str
     status = "captioned"
@@ -299,6 +297,7 @@ def youtube_ingest(*, url: str,
     # `kind` nor `domain` and hard-coded `sensitivity: private`, so ingested talks
     # were invisible to v7 source accounting.
     channel = meta.get("channel") or meta.get("uploader")
+    file_body = f"# {title}\n\n{body}"
     fm: dict[str, Any] = {
         "schema_version": 7,
         "entry_id": entry_id,
@@ -307,14 +306,11 @@ def youtube_ingest(*, url: str,
         "domain": "knowledge",
         "sensitivity": "public",
         "attributed_to": channel or "youtube",   # PROV-O wasAttributedTo: the channel
-        "content_hash": "sha256:" + hashlib.sha256(body.encode("utf-8")).hexdigest(),
-        "created_at": [{
-            "value": precise,
-            "precision": "second",
-            "timezone": "UTC",
-        }],
+        # the schema's source convention: hash of the FILE body
+        "content_hash": _source_hash.source_body_hash(file_body),
+        "created_at": [created_entry],
         "collected_at": [{
-            "value": _now_iso(),
+            "value": _clock.now_iso(),
             "source": "youtube",
             "note": f"video_id={video_id}",
         }],
@@ -335,7 +331,7 @@ def youtube_ingest(*, url: str,
     if language:
         fm["language"] = language
     serialized = yaml.safe_dump(fm, sort_keys=False, allow_unicode=True).rstrip()
-    target.write_text(f"---\n{serialized}\n---\n# {title}\n\n{body}",
+    target.write_text(f"---\n{serialized}\n---\n{file_body}",
                        encoding="utf-8")
 
     return {

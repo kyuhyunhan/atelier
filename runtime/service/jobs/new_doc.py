@@ -17,7 +17,10 @@ from typing import Any
 import yaml
 
 from ...structure import resolver as _structure
+from ...util import clock as _clock
 from ...util import config as _config
+from ...util import source_hash as _source_hash
+from . import prepare as _prepare
 
 _TEMPLATES = ("product", "raw", "note", "learning")
 
@@ -35,10 +38,6 @@ def _builder_root() -> Path:
 
 def _now_iso_day() -> str:
     return datetime.now(UTC).date().isoformat()
-
-
-def _now_iso() -> str:
-    return datetime.now(UTC).astimezone().isoformat(timespec="seconds")
 
 
 def _entry_id(*, created_at: str, discriminator: str) -> str:
@@ -118,22 +117,27 @@ def new_doc(*, template: str, name: str,
         prov = legacy if (not (vault / canonical / personal).exists()
                           and (vault / legacy / personal).exists()) else canonical
         target = vault / prov / personal / f"{name}.md"
-        created = _now_iso()
+        # a v7 Source node (graph.overlay.yaml `source`), so the schema
+        # classes it by `kind` and prepare tracks its body edits
+        stamp = _clock.stamp()
+        created = stamp["value"]
+        body = fields.get("body", "")
         fm = {
-            "schema_version": 4,
-            "entry_id": _entry_id(created_at=created, discriminator=name),
-            "title": fields.get("title", name),
-            "sensitivity": fields.get("sensitivity", "private"),
-            "created_at": [{
-                "value": created,
-                "precision": "second",
-                "timezone": "UTC",
-            }],
+            "attributed_to": fields.get("attributed_to", "personal"),
+            "collected_at": [{**stamp,
+                              "source": fields.get("source", "manual")}],
+            "content_hash": _source_hash.source_body_hash(body),
+            "created_at": [stamp],
+            "domain": fields.get("domain", "personal"),
             "embedded_assets": [],
+            "entry_id": _entry_id(created_at=created, discriminator=name),
+            "kind": _prepare._source_kind(),   # from the schema data
+            "schema_version": 7,
+            "sensitivity": fields.get("sensitivity", "private"),
+            "title": fields.get("title", name),
             "word_count": 0,
-            "source": fields.get("source", "manual"),
         }
-        _write(target, fm, fields.get("body", ""))
+        _write(target, fm, body)
         return {"path": str(target), "template": template}
 
     if template == "learning":

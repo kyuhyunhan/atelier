@@ -115,6 +115,8 @@ class Config:
     auto_sync: AutoSyncConfig = field(default_factory=AutoSyncConfig)
     logging: LoggingConfig = field(default_factory=LoggingConfig)
     youtube: YouTubeConfig = field(default_factory=YouTubeConfig)
+    # IANA zone for frontmatter timestamps (`vault.timezone`); None = UTC.
+    timezone: str | None = None
 
     def space(self, name: str) -> SpaceConfig:
         if name not in self.spaces:
@@ -330,8 +332,20 @@ def load(path: Path | None = None) -> Config:
         cookies_from_browser=(yt.get("cookies_from_browser") or None),
     )
 
+    tz_name = (data.get("vault") or {}).get("timezone") or None
+    if tz_name is not None:
+        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+        try:
+            ZoneInfo(str(tz_name))
+        except (ZoneInfoNotFoundError, ValueError, OSError) as exc:
+            raise ValueError(
+                f"{path}: vault.timezone {tz_name!r} is not an IANA zone name "
+                "(e.g. Asia/Tokyo).") from exc
+        tz_name = str(tz_name)
+
     cfg = Config(spaces=spaces, raw=data, vault=vault, subtrees=subtrees,
-                 auto_sync=auto_sync, logging=logging_cfg, youtube=youtube_cfg)
+                 auto_sync=auto_sync, logging=logging_cfg, youtube=youtube_cfg,
+                 timezone=tz_name)
     _validate_strict(cfg, path)
     return cfg
 

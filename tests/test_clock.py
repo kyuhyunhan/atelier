@@ -19,11 +19,11 @@ SUMMER = datetime(2026, 7, 1, 8, 0, 0, tzinfo=UTC)
     (WINTER, "2026-12-04T18:18:35+01:00"),
     (SUMMER, "2026-07-01T10:00:00+02:00"),
 ])
-def test_stamp_berlin(monkeypatch, now, value):
-    monkeypatch.setattr(_clock, "_configured_tz", lambda: "Europe/Berlin")
+def test_stamp_paris(monkeypatch, now, value):
+    monkeypatch.setattr(_clock, "_configured_tz", lambda: "Europe/Paris")
     monkeypatch.setattr(_clock, "_utcnow", lambda: now)
     assert _clock.stamp() == {"value": value, "precision": "second",
-                              "timezone": "Europe/Berlin"}
+                              "timezone": "Europe/Paris"}
     assert _clock.now_iso() == value
 
 
@@ -43,8 +43,8 @@ def _cfg(tmp_path: Path, vault_extra: dict) -> Path:
 
 def test_config_reads_vault_timezone(tmp_path, monkeypatch):
     monkeypatch.setattr(_config, "SECRETS_ENV", tmp_path / "none.env")
-    cfg = _config.load(_cfg(tmp_path, {"timezone": "Asia/Seoul"}))
-    assert cfg.timezone == "Asia/Seoul"
+    cfg = _config.load(_cfg(tmp_path, {"timezone": "America/New_York"}))
+    assert cfg.timezone == "America/New_York"
 
 
 def test_config_timezone_defaults_to_none(tmp_path, monkeypatch):
@@ -67,13 +67,13 @@ def _offset_matches_label(entry: dict) -> bool:
 
 def test_new_doc_raw_created_at_label_matches_offset(atelier_env, monkeypatch):
     from runtime.service.jobs import new_doc as _nd
-    monkeypatch.setattr(_clock, "_configured_tz", lambda: "Europe/Berlin")
+    monkeypatch.setattr(_clock, "_configured_tz", lambda: "Europe/Paris")
     monkeypatch.setattr(_clock, "_utcnow", lambda: WINTER)
     out = _nd.new_doc(template="raw", name="clock-check", fields={})
     text = Path(out["path"]).read_text(encoding="utf-8")
     fm = yaml.safe_load(text.split("---", 2)[1])
     entry = fm["created_at"][0]
-    assert entry["timezone"] == "Europe/Berlin"
+    assert entry["timezone"] == "Europe/Paris"
     assert _offset_matches_label(entry)
 
 
@@ -82,7 +82,7 @@ def test_youtube_fallback_created_at_and_body_hash(atelier_env, monkeypatch):
 
     from .prepare_support import body_hash, split
     from .test_prepare_and_youtube import _FAKE_METADATA, _FAKE_VTT
-    monkeypatch.setattr(_clock, "_configured_tz", lambda: "Europe/Berlin")
+    monkeypatch.setattr(_clock, "_configured_tz", lambda: "Europe/Paris")
     monkeypatch.setattr(_clock, "_utcnow", lambda: WINTER)
     meta = {**_FAKE_METADATA, "upload_date": None}
     out = _yt.youtube_ingest(url="https://youtube.com/watch?v=abc123",
@@ -92,7 +92,7 @@ def test_youtube_fallback_created_at_and_body_hash(atelier_env, monkeypatch):
     fm = yaml.safe_load(fm_text)
     entry = fm["created_at"][0]
     assert entry == {"value": "2026-12-04T18:18:35+01:00",
-                     "precision": "second", "timezone": "Europe/Berlin"}
+                     "precision": "second", "timezone": "Europe/Paris"}
     assert fm["content_hash"] == body_hash(body)
 
 

@@ -23,12 +23,12 @@ from .prepare_support import Case, body_hash, check_preserved, corpus, key_block
 
 ALLOWED = {"word_count", "embedded_assets", "entry_id", "content_hash",
            "edited_at"}
-FIXED_NOW = datetime(2026, 12, 4, 17, 18, 35, tzinfo=UTC)   # 18:18:35 Berlin
+FIXED_NOW = datetime(2026, 12, 4, 17, 18, 35, tzinfo=UTC)   # 18:18:35 in Paris
 
 
 @pytest.fixture
-def berlin(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(_clock, "_configured_tz", lambda: "Europe/Berlin")
+def paris(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_clock, "_configured_tz", lambda: "Europe/Paris")
     monkeypatch.setattr(_clock, "_utcnow", lambda: FIXED_NOW)
 
 
@@ -44,7 +44,7 @@ CASES = corpus()
 
 
 @pytest.mark.parametrize("case", CASES, ids=[c.name for c in CASES])
-def test_p1_p2_only_allowed_keys_change(atelier_env: dict, berlin: None,
+def test_p1_p2_only_allowed_keys_change(atelier_env: dict, paris: None,
                                         case: Case) -> None:
     p = _place(atelier_env["wiki"], case)
     _prep.prepare_commit(paths=[str(p)])
@@ -53,7 +53,7 @@ def test_p1_p2_only_allowed_keys_change(atelier_env: dict, berlin: None,
 
 
 @pytest.mark.parametrize("case", CASES, ids=[c.name for c in CASES])
-def test_p3_allowed_keys_follow_their_rules(atelier_env: dict, berlin: None,
+def test_p3_allowed_keys_follow_their_rules(atelier_env: dict, paris: None,
                                             case: Case) -> None:
     p = _place(atelier_env["wiki"], case)
     _prep.prepare_commit(paths=[str(p)])
@@ -90,7 +90,7 @@ def test_p3_allowed_keys_follow_their_rules(atelier_env: dict, berlin: None,
 
 
 @pytest.mark.parametrize("case", CASES, ids=[c.name for c in CASES])
-def test_p4_second_run_is_noop(atelier_env: dict, berlin: None,
+def test_p4_second_run_is_noop(atelier_env: dict, paris: None,
                                case: Case) -> None:
     p = _place(atelier_env["wiki"], case)
     _prep.prepare_commit(paths=[str(p)])
@@ -102,7 +102,7 @@ def test_p4_second_run_is_noop(atelier_env: dict, berlin: None,
 
 @pytest.mark.parametrize("case", CASES, ids=[c.name for c in CASES])
 def test_p5_dry_run_writes_nothing_and_matches(atelier_env: dict,
-                                               berlin: None,
+                                               paris: None,
                                                case: Case) -> None:
     p = _place(atelier_env["wiki"], case)
     dry = _prep.prepare_commit(paths=[str(p)], dry_run=True)
@@ -118,7 +118,7 @@ def test_scan_all_requires_explicit_opt_in(atelier_env: dict) -> None:
 
 
 def test_scan_all_opt_in_still_preserves(atelier_env: dict,
-                                         berlin: None) -> None:
+                                         paris: None) -> None:
     vault = atelier_env["wiki"]
     placed = {_place(vault, c): c for c in CASES if c.kind == "source"}
     _prep.prepare_commit(scan_all=True)
@@ -129,7 +129,7 @@ def test_scan_all_opt_in_still_preserves(atelier_env: dict,
 
 @pytest.mark.parametrize("case", CASES, ids=[c.name for c in CASES])
 def test_after_migration_only_a_non_body_hash_is_an_edit(atelier_env: dict,
-                                                        berlin: None,
+                                                        paris: None,
                                                         case: Case) -> None:
     """Why the migration must run first: once the marker exists, any stored
     hash other than the body hash means the body changed."""

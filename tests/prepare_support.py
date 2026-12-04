@@ -141,12 +141,12 @@ def _plain_source_fm(h: str, extra: str = "") -> str:
         "    재현합니다\n"
         "  precision: second\n"
         "  source: synthetic-ingest\n"
-        "  timezone: Europe/Berlin\n"
+        "  timezone: Europe/Paris\n"
         "  value: '2026-02-02T08:00:00+01:00'\n"
         f"content_hash: {h}\n"
         "created_at:\n"
         "- precision: day\n"
-        "  timezone: Europe/Berlin\n"
+        "  timezone: Europe/Paris\n"
         "  value: '2026-02-01'\n"
         "domain: personal\n"
         f"{extra}"
@@ -163,7 +163,7 @@ def _plain_source_fm(h: str, extra: str = "") -> str:
 def _fm_json_source() -> str:
     fm = {
         "attributed_to": "personal",
-        "created_at": [{"precision": "day", "timezone": "Europe/Berlin",
+        "created_at": [{"precision": "day", "timezone": "Europe/Paris",
                         "value": "2024-03-01"}],
         "domain": "personal",
         "embedded_assets": [
@@ -217,7 +217,7 @@ def corpus() -> list[Case]:
             "edited_at:\n"
             "- value: '2026-03-03T09:00:00+01:00'\n"
             "  precision: second\n"
-            "  timezone: Europe/Berlin\n"
+            "  timezone: Europe/Paris\n"
             "links:\n"
             "- rel: references\n"
             "  to: 0b0b0b0b-1c1c-5d2d-8e3e-4f4f4f4f4f4f\n"
@@ -237,7 +237,7 @@ def corpus() -> list[Case]:
         "attributed_to: personal\n"
         "created_at:\n"
         "- precision: day\n"
-        "  timezone: Europe/Berlin\n"
+        "  timezone: Europe/Paris\n"
         "  value: '2026-02-03'\n"
         "domain: personal\n"
         "entry_id: PENDING\n"

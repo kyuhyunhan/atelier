@@ -17,8 +17,8 @@ NOW = datetime(2026, 2, 2, 9, 0, 0, tzinfo=UTC)
 
 
 @pytest.fixture(autouse=True)
-def _berlin(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(_clock, "_configured_tz", lambda: "Europe/Berlin")
+def _paris(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_clock, "_configured_tz", lambda: "Europe/Paris")
     monkeypatch.setattr(_clock, "_utcnow", lambda: NOW)
 
 
@@ -36,7 +36,7 @@ def _fm(p: Path) -> dict:
 def test_append_to_indented_edited_at_list_stays_valid(atelier_env):
     mark_migrated(atelier_env["wiki"])
     old = ("edited_at:\n  - value: '2026-01-01T00:00:00+01:00'\n"
-           "    precision: second\n    timezone: Europe/Berlin\n")
+           "    precision: second\n    timezone: Europe/Paris\n")
     p = _put(atelier_env["wiki"], "raw/a.md",
              f"---\n{old}content_hash: {body_hash('x')}\nkind: source\n"
              "word_count: 1\n---\ny\n")
@@ -336,8 +336,8 @@ def test_file_changed_during_prepare_is_skipped_not_overwritten(
     p = _put(vault, "raw/race.md", "---\nkind: source\nword_count: 9\n---\nx\n")
     real_plan = _prep._plan
 
-    def plan_then_user_saves(path, text, migrated):
-        out = real_plan(path, text, migrated)
+    def plan_then_user_saves(path, text, *args):
+        out = real_plan(path, text, *args)
         path.write_text("---\nkind: source\nword_count: 9\n---\nuser edit!\n",
                         encoding="utf-8")
         return out
@@ -389,7 +389,9 @@ def test_migration_never_writes_through_a_link_leaving_the_vault(tmp_path):
     (v / "raw" / "out.md").symlink_to(outside)
     report = _mig.migrate(v, apply=True)
     assert outside.read_bytes() == before
-    assert any("outside the vault" in e for e in report.errors)
+    assert report.errors == []
+    assert any("outside the vault" in w for w in report.warnings)
+    assert report.marker            # never blocks edit detection
 
 
 def test_migration_survives_unreadable_paths(tmp_path):
@@ -434,3 +436,65 @@ def test_shadow_handles_non_utf8_and_lowercase_pending(tmp_path):
                         "word_count: 1\n---\nbody\n")
     result = _shadow.run(v)
     assert result["violations"] == []
+
+
+# ── round 5 ───────────────────────────────────────────────────────────────
+
+
+def test_template_outside_content_root_never_gets_a_hash(atelier_env, tmp_path):
+    vault = atelier_env["wiki"]
+    mark_migrated(vault)
+    tpl = _put(vault, "_templates/source.md",
+               "---\nkind: source\ntitle: '{{title}}'\nword_count: 0\n---\n")
+    out = _prep.prepare_commit(paths=[str(tpl)])
+    fm = _fm(tpl)
+    assert "content_hash" not in fm and "edited_at" not in fm
+    assert all("content_hash" not in m["fields"] for m in out["modified"])
+    # the migration leaves a hashed template elsewhere alone as well
+    v = tmp_path / "v"
+    t2 = _put(v, "_templates/s.md", "---\ncontent_hash: x\nkind: source\n---\n")
+    before = t2.read_bytes()
+    assert _mig.migrate(v, apply=True).would_change == []
+    assert t2.read_bytes() == before
+
+
+def test_hard_linked_file_is_skipped(atelier_env):
+    import os
+    vault = atelier_env["wiki"]
+    p = _put(vault, "raw/h.md", "---\nkind: source\nword_count: 9\n---\nx\n")
+    os.link(p, vault / "raw" / "h2.md")
+    before = p.read_bytes()
+    out = _prep.prepare_commit(paths=[str(p)])
+    assert p.read_bytes() == before
+    assert out["skipped"][0]["reason"] == "file has more than one hard link"
+
+
+def test_kind_source_in_a_body_does_not_make_a_note_a_source(tmp_path):
+    from runtime.util import source_hash as _sh
+    v = tmp_path / "v"
+    _put(v, "raw/a.md", "---\ncontent_hash: old\nkind: source\n---\na\n")
+    _put(v, "raw/schema-note.md",
+         "---\n\nAn example:\n\n```yaml\nkind: source\n```\n")
+    report = _mig.migrate(v, apply=True)
+    assert report.errors == [] and len(report.warnings) == 1
+    assert _sh.migrated(v)
+
+
+def test_temp_files_are_unique_per_write(atelier_env, monkeypatch):
+    import tempfile as _tf
+
+    from runtime.util import atomic_write as _atomic
+    vault = atelier_env["wiki"]
+    a = _put(vault, "raw/a.md", "---\nkind: source\nword_count: 9\n---\na\n")
+    b = _put(vault, "raw/b.md", "---\nkind: source\nword_count: 9\n---\nb\n")
+    names: list[str] = []
+    real = _tf.mkstemp
+
+    def spy(*args, **kw):
+        fd, name = real(*args, **kw)
+        names.append(name)
+        return fd, name
+
+    monkeypatch.setattr(_atomic.tempfile, "mkstemp", spy)
+    _prep.prepare_commit(paths=[str(a), str(b), str(a)])
+    assert len(names) == len(set(names)) == 2

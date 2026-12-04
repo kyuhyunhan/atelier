@@ -30,7 +30,7 @@ vault:
     type: github
     url:  <REQUIRED — github.com/<your-username>/<your-vault-repo>>
     branch: main
-  # timezone: Europe/Berlin  # IANA zone for frontmatter timestamps
+  # timezone: Asia/Tokyo     # IANA zone for frontmatter timestamps
   #                          # (created_at/edited_at value + label).
   #                          # Unset = true UTC with label "UTC".
   assets:

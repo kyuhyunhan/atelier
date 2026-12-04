@@ -20,7 +20,9 @@ Safety properties:
   written. The same problems in any other file are only warnings: an
   unrelated note can never block the migration.
 - **Sources only** (prepare.is_source: `kind: source`, the schema's class
-  field). Claims, entities and kindless legacy pages are left alone.
+  field) inside the content root (prepare.in_content_root, the scope prepare
+  manages). Claims, entities, kindless legacy pages and templates elsewhere
+  are left alone.
 - **Safe writes** (runtime.util.atomic_write): atomic, a symlink's target is
   rewritten and the link kept, the mode is kept, a file that changed since
   it was read is not written. A symlink whose target is outside the vault
@@ -44,7 +46,7 @@ from pathlib import Path
 
 import yaml
 
-from runtime.service.jobs.prepare import _FM_RE, is_source
+from runtime.service.jobs.prepare import _FM_RE, in_content_root, is_source
 from runtime.util import atomic_write as _atomic
 from runtime.util import clock as _clock
 from runtime.util import source_hash as _source_hash
@@ -52,6 +54,19 @@ from runtime.util.source_hash import source_body_hash as body_hash
 
 _HASH_LINE_RE = re.compile(r"^content_hash:[^\r\n]*(?=\r?\n|\Z)", re.MULTILINE)
 _SKIP_DIRS = {".git", "node_modules", ".obsidian"}
+def _frontmatter_bytes(raw: bytes) -> bytes:
+    """The bytes between the opening fence and the next fence line — never
+    the body. When the fence never closes, only the lines up to the first
+    blank line count: a YAML block has no blank line, a body usually does."""
+    if not raw.startswith(b"---"):
+        return b""
+    m = re.search(rb"\r?\n---[ \t]*(\r?\n|\Z)", raw)
+    if m:
+        return raw[: m.start()]
+    blank = re.search(rb"\r?\n[ \t]*\r?\n", raw)
+    return raw[: blank.start()] if blank else raw
+
+
 _KIND_SOURCE_RE = re.compile(rb"^kind:[ \t]*['\"]?source['\"]?[ \t]*\r?$",
                              re.MULTILINE)
 
@@ -106,7 +121,8 @@ def migrate(vault: Path, *, apply: bool = False) -> Report:
             report.warnings.append(
                 f"{p}: unreadable: {exc.__class__.__name__}")
             continue
-        looks_source = bool(_KIND_SOURCE_RE.search(raw))
+        looks_source = in_content_root(p.relative_to(vault)) and bool(
+            _KIND_SOURCE_RE.search(_frontmatter_bytes(raw)))
 
         def problem(msg: str, path: Path = p, src: bool = looks_source) -> None:
             (report.errors if src else report.warnings).append(f"{path}: {msg}")
@@ -128,7 +144,8 @@ def migrate(vault: Path, *, apply: bool = False) -> Report:
         except yaml.YAMLError as exc:
             problem(f"yaml error: {exc.__class__.__name__}")
             continue
-        if not isinstance(fm, dict) or not is_source(fm):
+        if not isinstance(fm, dict) or not is_source(fm) \
+                or not in_content_root(p.relative_to(vault)):
             continue
         lines = _HASH_LINE_RE.findall(fm_text)
         if not lines:
@@ -153,12 +170,14 @@ def migrate(vault: Path, *, apply: bool = False) -> Report:
         try:
             p.resolve().relative_to(vault.resolve())
         except ValueError:
-            report.errors.append(f"{p}: symlink to a file outside the vault")
+            # prepare never writes there either, so this cannot cause a
+            # false edit: a warning, not a marker blocker
+            report.warnings.append(f"{p}: symlink to a file outside the vault")
             continue
         if apply:
             try:
                 _atomic.replace_text(p, new_text, before)
-            except (_atomic.Changed, OSError) as exc:
+            except (_atomic.Changed, _atomic.Linked, OSError) as exc:
                 report.errors.append(
                     f"{p}: not written: {exc.__class__.__name__}")
                 continue

@@ -3,7 +3,7 @@
 Every `{value, precision, timezone}` entry the engine writes comes from
 `stamp()`, so the value's UTC offset and the `timezone` label always agree.
 The zone is `vault.timezone` from config (an IANA name such as
-Europe/Berlin). Without it, the value is true UTC and the label is "UTC".
+Asia/Tokyo). Without it, the value is true UTC and the label is "UTC".
 """
 from __future__ import annotations
 

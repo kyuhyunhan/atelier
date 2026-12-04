@@ -54,7 +54,7 @@ def _fm(p: Path) -> dict:
 
 
 def test_new_file_gets_hash_baseline_and_no_edited_at(atelier_env, monkeypatch):
-    _set(monkeypatch, "Europe/Berlin")
+    _set(monkeypatch, "Europe/Paris")
     p = _src(atelier_env["wiki"], "new.md", None, "alpha beta\n")
     _prep.prepare_commit(paths=[str(p)])
     fm = _fm(p)
@@ -64,7 +64,7 @@ def test_new_file_gets_hash_baseline_and_no_edited_at(atelier_env, monkeypatch):
 
 def test_word_count_only_change_gets_no_edited_at(atelier_env, monkeypatch):
     """The 2026-12-04 incident: word_count recalculated on a fresh file."""
-    _set(monkeypatch, "Europe/Berlin")
+    _set(monkeypatch, "Europe/Paris")
     body = "alpha beta gamma\n"
     p = _src(atelier_env["wiki"], "wc.md", body_hash(body), body, word_count=271)
     out = _prep.prepare_commit(paths=[str(p)])
@@ -75,14 +75,14 @@ def test_word_count_only_change_gets_no_edited_at(atelier_env, monkeypatch):
 
 
 def test_body_edit_appends_exactly_one_berlin_stamp(atelier_env, monkeypatch):
-    _set(monkeypatch, "Europe/Berlin")
+    _set(monkeypatch, "Europe/Paris")
     p = _src(atelier_env["wiki"], "edit.md", body_hash("old body\n"),
              "new body text\n")
     _prep.prepare_commit(paths=[str(p)])
     fm = _fm(p)
     assert fm["edited_at"] == [{"value": "2026-12-04T18:18:35+01:00",
                                 "precision": "second",
-                                "timezone": "Europe/Berlin"}]
+                                "timezone": "Europe/Paris"}]
     assert fm["content_hash"] == body_hash("new body text\n")
     # and the edit is consumed: a second run adds nothing
     _prep.prepare_commit(paths=[str(p)])
@@ -90,19 +90,19 @@ def test_body_edit_appends_exactly_one_berlin_stamp(atelier_env, monkeypatch):
 
 
 def test_whitespace_only_edge_change_is_not_an_edit(atelier_env, monkeypatch):
-    _set(monkeypatch, "Europe/Berlin")
+    _set(monkeypatch, "Europe/Paris")
     p = _src(atelier_env["wiki"], "ws.md", body_hash("same\n"), "\n\nsame\n\n")
     _prep.prepare_commit(paths=[str(p)])
     assert "edited_at" not in _fm(p)
 
 
 def test_summer_stamp_uses_dst_offset(atelier_env, monkeypatch):
-    _set(monkeypatch, "Europe/Berlin", SUMMER)
+    _set(monkeypatch, "Europe/Paris", SUMMER)
     p = _src(atelier_env["wiki"], "dst.md", body_hash("a\n"), "b\n")
     _prep.prepare_commit(paths=[str(p)])
     stamp = _fm(p)["edited_at"][0]
     assert stamp["value"] == "2026-07-01T10:00:00+02:00"
-    assert stamp["timezone"] == "Europe/Berlin"
+    assert stamp["timezone"] == "Europe/Paris"
 
 
 def test_no_configured_tz_writes_true_utc(atelier_env, monkeypatch):
@@ -115,7 +115,7 @@ def test_no_configured_tz_writes_true_utc(atelier_env, monkeypatch):
 
 
 def test_append_keeps_existing_stamps_byte_identical(atelier_env, monkeypatch):
-    _set(monkeypatch, "Europe/Berlin")
+    _set(monkeypatch, "Europe/Paris")
     old = ("edited_at:\n- value: 2026-04-04T10:00:00+02:00\n"
            "  precision: second\n  timezone: CEST\n")
     p = _src(atelier_env["wiki"], "app.md", body_hash("a\n"), "b\n", extra=old)
@@ -133,7 +133,7 @@ def test_before_migration_any_mismatch_rebaselines_silently(
         atelier_env, monkeypatch, legacy):
     from runtime.util import source_hash as _sh
     _sh.marker_path(atelier_env["wiki"]).unlink()
-    _set(monkeypatch, "Europe/Berlin")
+    _set(monkeypatch, "Europe/Paris")
     body = "legacy body\n"
     p = _src(atelier_env["wiki"], f"{legacy}.md", "PLACEHOLDER", body)
     fm = _fm(p)
@@ -148,7 +148,7 @@ def test_before_migration_any_mismatch_rebaselines_silently(
 
 
 def test_new_stamp_lands_at_sorted_position(atelier_env, monkeypatch):
-    _set(monkeypatch, "Europe/Berlin")
+    _set(monkeypatch, "Europe/Paris")
     p = atelier_env["wiki"] / "raw" / "pos.md"
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(
@@ -161,7 +161,7 @@ def test_new_stamp_lands_at_sorted_position(atelier_env, monkeypatch):
 
 
 def test_claim_never_gets_edited_at_or_new_hash(atelier_env, monkeypatch):
-    _set(monkeypatch, "Europe/Berlin")
+    _set(monkeypatch, "Europe/Paris")
     claim = next(c for c in corpus() if c.kind == "claim")
     p = atelier_env["wiki"] / "graph" / "atomic" / claim.filename
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -176,7 +176,7 @@ def test_claim_never_gets_edited_at_or_new_hash(atelier_env, monkeypatch):
 
 
 def test_after_migration_a_mismatch_is_an_edit(atelier_env, monkeypatch):
-    _set(monkeypatch, "Europe/Berlin")
+    _set(monkeypatch, "Europe/Paris")
     p = _src(atelier_env["wiki"], "post.md", "sha256:" + "e" * 64, "body\n")
     out = _prep.prepare_commit(paths=[str(p)])
     assert out["edit_detection"] is True
@@ -185,7 +185,7 @@ def test_after_migration_a_mismatch_is_an_edit(atelier_env, monkeypatch):
 
 def test_crlf_checkout_of_lf_hashed_body_is_not_an_edit(atelier_env,
                                                          monkeypatch):
-    _set(monkeypatch, "Europe/Berlin")
+    _set(monkeypatch, "Europe/Paris")
     lf_body = "line one\nline two\n"
     p = _src(atelier_env["wiki"], "crlf.md", body_hash(lf_body), "x")
     text = p.read_text(encoding="utf-8").replace("x", "")
@@ -200,7 +200,7 @@ def test_crlf_checkout_of_lf_hashed_body_is_not_an_edit(atelier_env,
     "edited_at: [{value: '2026-01-01T00:00:00+01:00'}]\n",
 ])
 def test_unusual_history_is_never_rewritten(atelier_env, monkeypatch, history):
-    _set(monkeypatch, "Europe/Berlin")
+    _set(monkeypatch, "Europe/Paris")
     p = _src(atelier_env["wiki"], "hist.md", body_hash("old\n"), "new\n",
              extra=history)
     before = p.read_bytes()

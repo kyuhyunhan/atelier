@@ -14,7 +14,15 @@ For each input file it may change only these top-level frontmatter keys:
 
 A source is a node with `kind: source` (the schema's class field). Other
 kinds (claims, entities) and legacy pages with no `kind` keep their own
-content_hash convention and never get edited_at here.
+content_hash convention and never get edited_at here. Keys 4 and 5 are managed
+only inside the content root (structure.yaml `roots`, the same scope as
+`scan_all`), so a template or scratch copy elsewhere never gets a hash that
+new notes could inherit.
+
+Known limit: the migration marker travels with the vault, but the hash rule
+lives in each machine's engine. An older engine that writes another hash
+convention after the marker exists makes its sources look edited. Upgrade
+every engine before migrating.
 
 Edit detection needs every source on the body hash, which the one-time
 migration (scripts/migrate_source_content_hash) guarantees and records with a
@@ -90,6 +98,16 @@ body_hash = _source_hash.source_body_hash
 def is_source(fm: dict[str, Any]) -> bool:
     """A v7 Source node: the schema classes nodes by their `kind` field."""
     return fm.get("kind") == "source"
+
+
+def in_content_root(rel: Path | None) -> bool:
+    """Inside the content root (structure.yaml roots), where sources are
+    ingested and kept — the scope of source hashing and edit detection."""
+    if rel is None or not rel.parts:
+        return False
+    roots = {str(_structure.content_root()).strip("/"),
+             str(_structure.legacy_content_root()).strip("/")}
+    return rel.parts[0] in roots
 
 
 # ── text-level frontmatter patching ───────────────────────────────────────
@@ -193,7 +211,8 @@ def _append_stamp(blocks: Blocks, current: Any, stamp: dict[str, str]) -> None:
     _set_block(blocks, "edited_at", _dump_key("edited_at", [stamp]))
 
 
-def _plan(path: Path, text: str, migrated: bool) -> tuple[list[str], str]:
+def _plan(path: Path, text: str, migrated: bool,
+          managed: bool = True) -> tuple[list[str], str]:
     """(changed keys, new text). Raises _Skip when the file must be left
     alone."""
     m = _FM_RE.match(text)
@@ -236,7 +255,7 @@ def _plan(path: Path, text: str, migrated: bool) -> tuple[list[str], str]:
         if old_assets != assets:
             put("embedded_assets", assets)
 
-    if is_source(fm):
+    if managed and is_source(fm):
         new_hash = body_hash(body)
         stored = fm.get("content_hash")
         if stored != new_hash:
@@ -269,6 +288,8 @@ def _atomic_write(path: Path, text: str, expect: os.stat_result) -> None:
         _atomic.replace_text(path, text, expect)
     except _atomic.Changed as exc:
         raise _Skip("file changed while prepare was running") from exc
+    except _atomic.Linked as exc:
+        raise _Skip("file has more than one hard link") from exc
     except OSError as exc:
         raise _Skip(f"write failed: {exc.__class__.__name__}") from exc
 
@@ -307,7 +328,8 @@ def prepare_commit(*, paths: list[str] | None = None, dry_run: bool = False,
         if not p.exists():
             missing.append(str(p))
             continue
-        if _rel(p, vault) is None:
+        rel = _rel(p, vault)
+        if rel is None:
             skipped.append({"path": str(p), "reason": "outside the vault"})
             continue
         try:
@@ -319,7 +341,7 @@ def prepare_commit(*, paths: list[str] | None = None, dry_run: bool = False,
                             "reason": f"unreadable: {exc.__class__.__name__}"})
             continue
         try:
-            keys, new_text = _plan(p, text, migrated)
+            keys, new_text = _plan(p, text, migrated, in_content_root(rel))
             if keys and not dry_run:
                 _atomic_write(p, new_text, before)
         except _Skip as why:

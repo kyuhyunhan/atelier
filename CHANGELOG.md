@@ -4,6 +4,16 @@ All notable changes to atelier.
 
 ## [Unreleased]
 
+### Fixed — #121 follow-ups
+
+- `prepare_commit` writes `word_count` / `embedded_assets` only on nodes whose
+  schema spec lists them; claims and entities no longer get them (#123).
+- youtube counts `word_count` with prepare's rule, documented in
+  `schema/data/base.yaml`; older stored values are corrected only when prepare
+  touches a node (#122).
+- `validate` reports a non-UTF-8 or unreadable note as a finding instead of
+  aborting (#126).
+
 ### Fixed — prepare_commit: real-edit `edited_at`, consistent timestamps, no file damage
 
 `prepare_commit` stamped `edited_at` on files whose body never changed,
@@ -14,9 +24,9 @@ labelled local-time values `UTC`, and re-dumped frontmatter (dropping dict
   by its body `content_hash` (see `schema/data/base.yaml`);
 - every labelled `{value, precision, timezone}` stamp written by prepare,
   new_doc and youtube comes from one clock, driven by the new
-  `vault.timezone` config key (IANA name; unset = true UTC). Other writers'
-  plain timestamps (claims, captures, reviews) still use the machine zone
-  and move to this clock in a follow-up;
+  `vault.timezone` config key (IANA name; unset = true UTC). Plain
+  timestamps of claims, captures, reviews, principles and dream/nudges use
+  the same clock (#124);
 - files are patched as text and every patch is verified before it is written;
 - explicit `paths` are required (`scan_all=True` for a full scan).
 

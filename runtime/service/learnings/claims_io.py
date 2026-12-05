@@ -28,7 +28,6 @@ import json
 import os
 import re
 from collections.abc import Iterator
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +35,7 @@ import yaml
 
 from ...index import parse as _parse
 from ...structure import resolver as _structure
+from ...util import clock as _clock
 from ...util import config as _config
 from ...util import source_hash as _source_hash
 
@@ -57,7 +57,7 @@ def claims_dir(vault: Path | None = None) -> Path:
 
 
 def _now_iso() -> str:
-    return datetime.now(UTC).astimezone().isoformat(timespec="seconds")
+    return _clock.now_iso()
 
 
 def _content_hash(front: dict[str, Any]) -> str:

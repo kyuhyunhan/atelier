@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from datetime import UTC
 from typing import Any
 
+from ..util import clock as _clock
 from ..util import config as _config
 from ..util import logging as _log
 from . import api as _api
@@ -712,10 +713,9 @@ async def _h_dream_complete() -> dict[str, Any]:
     """Dream cycle phase 2 — advance last_dream_at after a clean pass
     (clears the nudge). Call ONLY when the whole pass finished; an
     interrupted pass must skip this so the nudge re-fires."""
-    from datetime import datetime
 
     from .learnings import dream as _dr
-    now = datetime.now(UTC).astimezone().isoformat(timespec="seconds")
+    now = _clock.now_iso()
     return _dr.complete(when=now)
 
 
@@ -726,10 +726,9 @@ async def _h_nudges() -> dict[str, Any]:
     three bespoke probes. Each edge is tolerant: a failing probe is reported
     not-due, never crashing the surface."""
     from dataclasses import asdict
-    from datetime import datetime
 
     from . import nudges as _nudges
-    now = datetime.now(UTC).astimezone().isoformat(timespec="seconds")
+    now = _clock.now_iso()
     return {"nudges": [asdict(n) for n in _nudges.all_nudges(now=now)]}
 
 

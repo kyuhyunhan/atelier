@@ -6,6 +6,8 @@ For each input file it may change only these top-level frontmatter keys:
 2. `word_count`      — recalculated from the body
 3. `embedded_assets` — re-detected from the body, unless the stored list holds
                        dicts (`{description, path}`), which are never rewritten
+   2 and 3 only where the node's schema spec lists the key: a claim or
+   entity never gets them.
 4. `content_hash`    — sources only: `source_hash.source_body_hash(body)`,
                        the schema's "content address of the node body"
 5. `edited_at`       — sources only: one `clock.stamp()` entry is appended
@@ -139,6 +141,29 @@ def _source_kind() -> str:
     spec = (_schema._load_overlay("graph").get("page_types") or {}).get(
         "source") or {}
     return str(spec.get("kind") or "source")
+
+
+@functools.lru_cache(maxsize=1)
+def _kind_fields() -> dict[str, frozenset[str]]:
+    """Per graph class (`kind` value): the fields its schema spec lists,
+    read from graph.overlay.yaml (required + optional), not hard-coded."""
+    from ...lint import validate_v4 as _schema
+    out: dict[str, frozenset[str]] = {}
+    specs = _schema._load_overlay("graph").get("page_types") or {}
+    for spec in specs.values():
+        if isinstance(spec, dict) and spec.get("kind"):
+            out[str(spec["kind"])] = frozenset(
+                (spec.get("required_fields") or [])
+                + (spec.get("optional_fields") or []))
+    return out
+
+
+def _allows(fm: dict[str, Any], key: str) -> bool:
+    """May prepare write `key` on this node? A graph class only gets the
+    hygiene keys its spec lists (a claim or entity has no word_count);
+    a page outside the graph classes keeps the old behaviour."""
+    fields = _kind_fields().get(str(fm.get("kind")))
+    return fields is None or key in fields
 
 
 def is_source(fm: dict[str, Any]) -> bool:
@@ -291,12 +316,13 @@ def _plan(path: Path, text: str, migrated: bool, managed: bool = True,
         put("entry_id", _content_id.entry_id_for(fm, path))
 
     wc = _word_count(body)
-    if fm.get("word_count") != wc:
+    if _allows(fm, "word_count") and fm.get("word_count") != wc:
         put("word_count", wc)
 
     old_assets = fm.get("embedded_assets")
-    if old_assets is None or (isinstance(old_assets, list) and all(
-            isinstance(a, str) for a in old_assets)):
+    if _allows(fm, "embedded_assets") and (
+            old_assets is None or (isinstance(old_assets, list) and all(
+                isinstance(a, str) for a in old_assets))):
         assets = _detect_assets(body)
         if old_assets != assets:
             put("embedded_assets", assets)

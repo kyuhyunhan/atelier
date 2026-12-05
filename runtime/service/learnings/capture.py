@@ -35,10 +35,10 @@ genuinely cannot proceed.
 from __future__ import annotations
 
 import re
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from ...util import clock as _clock
 from ...util import config as _config
 from . import claims_io as _claims
 
@@ -143,7 +143,7 @@ def capture(*, observation: str,
     if not vault_root.exists():
         raise FileNotFoundError(f"vault root missing: {vault_root}")
 
-    now = datetime.now(UTC).astimezone().isoformat(timespec="seconds")
+    now = _clock.now_iso()
     resolution = _resolve_project_hint(working_dir, project_hint, cfg)
     project = resolution.slug
 

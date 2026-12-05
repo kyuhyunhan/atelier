@@ -43,12 +43,12 @@ import json
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 from ...index import parse as _parse
+from ...util import clock as _clock
 from ...util import config as _config
 from ...util import logging as _log
 from . import claims_io as _claims
@@ -179,7 +179,7 @@ def _body_hash(body: str) -> str:
 
 
 def _now_iso() -> str:
-    return datetime.now(UTC).astimezone().isoformat(timespec="seconds")
+    return _clock.now_iso()
 
 
 @dataclass

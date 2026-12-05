@@ -11,6 +11,7 @@ from datetime import UTC
 from pathlib import Path
 
 from .service import api
+from .util import clock as _clock
 from .util import logging as log
 
 
@@ -204,8 +205,7 @@ def _cmd_dream(args: argparse.Namespace) -> int:
 
     from .service.learnings import dream as _dr
     if args.status:
-        from datetime import datetime
-        now = datetime.now(UTC).astimezone().isoformat(timespec="seconds")
+        now = _clock.now_iso()
         info = _dr.nudge_info(now=now)
         if args.json:
             print(_json.dumps(info, ensure_ascii=False))
@@ -214,8 +214,7 @@ def _cmd_dream(args: argparse.Namespace) -> int:
             print(info["short"])
         return 0
     if args.complete:
-        from datetime import datetime
-        now = datetime.now(UTC).astimezone().isoformat(timespec="seconds")
+        now = _clock.now_iso()
         out = _dr.complete(when=now)
         print(f"dream complete @ {out['last_dream_at']}  "
               f"(proposed awaiting review: {out['proposed_awaiting_review']})")
@@ -244,10 +243,9 @@ def _cmd_nudges(args: argparse.Namespace) -> int:
     Prints all due nudges' `long` messages (one per line) by default, or the full
     machine-readable list with --json. Filesystem-backed, no running server."""
     import json as _json
-    from datetime import datetime
 
     from .service import nudges as _nudges
-    now = datetime.now(UTC).astimezone().isoformat(timespec="seconds")
+    now = _clock.now_iso()
     if args.json:
         from dataclasses import asdict
         print(_json.dumps(

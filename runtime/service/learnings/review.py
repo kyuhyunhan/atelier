@@ -23,10 +23,11 @@ A single-line entry per operation is appended to `<content_root>/learning/log.md
 from __future__ import annotations
 
 from collections.abc import Iterable
-from datetime import UTC, datetime
+from datetime import UTC
 from pathlib import Path
 from typing import Any
 
+from ...util import clock as _clock
 from ...util import config as _config
 from . import claims_io as _claims
 from . import criteria as _crit
@@ -89,7 +90,7 @@ def _append_log(vault: Path, line: str) -> None:
 
 
 def _now_iso() -> str:
-    return datetime.now(UTC).astimezone().isoformat(timespec="seconds")
+    return _clock.now_iso()
 
 
 # ── review_pending ──────────────────────────────────────────────────────────

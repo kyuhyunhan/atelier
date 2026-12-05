@@ -34,11 +34,11 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from ...index import parse as _parse
+from ...util import clock as _clock
 from ...util import config as _config
 from ...util import logging as _log
 from . import claims_io as _claims
@@ -65,7 +65,7 @@ def _vault_root() -> Path:
 
 
 def _now_iso() -> str:
-    return datetime.now(UTC).astimezone().isoformat(timespec="seconds")
+    return _clock.now_iso()
 
 
 def _slugify(value: str, *, fallback: str = "principle") -> str:

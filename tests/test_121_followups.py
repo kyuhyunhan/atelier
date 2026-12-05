@@ -69,3 +69,17 @@ def test_learning_writers_use_vault_timezone(monkeypatch, mod):
                         lambda: datetime(2026, 3, 1, 0, 0, tzinfo=UTC))
     assert importlib.import_module(mod)._now_iso() == \
         "2026-03-01T09:00:00+09:00"
+
+
+# ── #126: a non-UTF-8 note is a finding, not a crash ────────────────────
+
+def test_validate_reports_non_utf8_and_keeps_going(tmp_path):
+    from runtime.lint import validate_v4 as _v
+    bad = tmp_path / "bad.md"
+    bad.write_bytes(b"---\ntitle: \xff\xfe\n---\nbody\n")
+    good = tmp_path / "good.md"
+    good.write_text("---\nschema_version: 0\n---\nbody\n", encoding="utf-8")
+    findings = _v.validate_paths([bad, good], vault_root=tmp_path)
+    by_page = {f.page_slug: f.message for f in findings}
+    assert "not valid UTF-8" in by_page["bad.md"]
+    assert "good.md" in by_page            # the run went on past the bad file

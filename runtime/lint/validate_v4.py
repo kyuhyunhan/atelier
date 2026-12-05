@@ -254,7 +254,13 @@ def validate_paths(paths: list[Path], *, vault_root: Path,
             rel = str(p.resolve().relative_to(vault_root.resolve()))
         except ValueError:
             rel = p.name
-        errors = _validate_one(p, rel, overlays)
+        try:
+            errors = _validate_one(p, rel, overlays)
+        except UnicodeDecodeError as exc:
+            # one bad file is a finding, never the end of the whole run
+            errors = [f"unreadable: not valid UTF-8 (byte {exc.start})"]
+        except OSError as exc:
+            errors = [f"unreadable: {exc.strerror or exc.__class__.__name__}"]
         from ..index import parse as _parse_inner
         try:
             fm, _ = _parse_inner.split_frontmatter(p.read_text(encoding="utf-8"))

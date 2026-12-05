@@ -114,7 +114,11 @@ fields:
   word_count:
     type: integer
     default: 0
-    description: "Populated by pre-commit hook."
+    description: >
+      Populated by pre-commit hook: the number of \w+ tokens (Unicode word
+      runs) in the body, fenced code blocks excluded. Values written by older
+      importers may follow another rule; prepare corrects a node's value when
+      it touches that node.
 
   # Mobile-ready fields — active in Phase H (not validated Phase 0-8)
   source:

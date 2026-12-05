@@ -258,8 +258,13 @@ def test_youtube_computes_word_count(atelier_env: dict) -> None:
         text_fetcher=lambda url: _FAKE_VTT,
     )
     fm, _ = _read(Path(out["path"]))
-    # "hello world" + "second cue" = 4 words; timestamps are not counted
-    assert fm["word_count"] == 4
+    # one word_count rule (#122): youtube counts the file body exactly as
+    # prepare does, so a later prepare leaves a fresh note alone
+    path = Path(out["path"])
+    _, body = path.read_text(encoding="utf-8").split("\n---\n", 1)
+    assert fm["word_count"] == _prep._word_count(body) > 0
+    res = _prep.prepare_commit(paths=[str(path)], dry_run=True)
+    assert all("word_count" not in m["fields"] for m in res["modified"])
 
 
 def test_fetch_metadata_adds_ignore_formats_and_cookies(

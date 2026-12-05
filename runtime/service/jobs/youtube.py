@@ -33,6 +33,7 @@ from ...structure import resolver as _structure
 from ...util import clock as _clock
 from ...util import config as _config
 from ...util import source_hash as _source_hash
+from . import prepare as _prepare
 
 _VTT_TIME_RX = re.compile(r"(\d{2}):(\d{2}):(\d{2})\.\d+")
 _VTT_TAG_RX = re.compile(r"<[^>]+>")          # any inline tag (strip): <00:00:06>, <c>, <i>, <v …>
@@ -315,7 +316,8 @@ def youtube_ingest(*, url: str,
             "note": f"video_id={video_id}",
         }],
         "embedded_assets": [],
-        "word_count": len(re.sub(r"\[\d+:\d+\]", "", body).split()),
+        # prepare's rule on the same file body, so a later prepare agrees
+        "word_count": _prepare._word_count(file_body),
         "source_type": "youtube",
         "source_url": url,
     }

@@ -20,11 +20,11 @@ project entries.
 from __future__ import annotations
 
 import re
-from datetime import UTC
 from pathlib import Path
 from typing import Any
 
 from ...index import parse as _parse
+from ...util import clock as _clock
 from ...util import config as _config
 from . import principles as _principles
 from . import project as _project
@@ -214,8 +214,7 @@ def bootstrap(*, working_dir: str | None = None,
     items = _principles.list_all(priority="always-inject", status="accepted")
 
     if now is None:
-        from datetime import datetime
-        now = datetime.now(UTC).astimezone().isoformat(timespec="seconds")
+        now = _clock.now_iso()
     nudge = _dream_nudge(now=now)
     atomize_nudge = _atomize_nudge(now=now)
     try:

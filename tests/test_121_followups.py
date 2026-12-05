@@ -49,3 +49,23 @@ def test_kindless_legacy_page_keeps_old_behaviour(atelier_env):
     _prep.prepare_commit(paths=[str(p)])
     fm = _fm(p)
     assert fm["word_count"] == 2 and fm["embedded_assets"] == []
+
+
+# ── #124: every vault timestamp follows vault.timezone ──────────────────
+
+@pytest.mark.parametrize("mod", [
+    "runtime.service.learnings.claims_io",
+    "runtime.service.learnings.review",
+    "runtime.service.learnings.principles",
+    "runtime.service.learnings.absorb_claude",
+])
+def test_learning_writers_use_vault_timezone(monkeypatch, mod):
+    import importlib
+    from datetime import UTC, datetime
+
+    from runtime.util import clock as _clock
+    monkeypatch.setattr(_clock, "_configured_tz", lambda: "Asia/Tokyo")
+    monkeypatch.setattr(_clock, "_utcnow",
+                        lambda: datetime(2026, 3, 1, 0, 0, tzinfo=UTC))
+    assert importlib.import_module(mod)._now_iso() == \
+        "2026-03-01T09:00:00+09:00"
